@@ -839,6 +839,19 @@ function choose(g, x, y, text, on, col, fn) {
   return w + 12;
 }
 
+// ------------------------------------------------------------ a question for the class, asked on the step before the one that answers it: a tag,
+// the question (one string per line) and lettered options. Returns the y below the last line.
+function ask(g, y, lines, opts = [], o = {}) {
+  const x = o.x || 150, k = el(g, 'g', {});
+  el(k, 'rect', { x, y: y - 30, width: 160, height: 40, rx: 20, fill: ORG });
+  el(k, 'text', { x: x + 80, y: y - 3, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
+  let yy = y + 52;
+  lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
+  yy += 8;
+  opts.forEach((s, i) => { el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: '#333' }, `(${'abcdefg'[i]})  ${s}`); yy += 40; });
+  return yy;
+}
+
 // ------------------------------------------------------------ chapter 10, where on the body: the watch sensor and light path of the previous page, in
 // cross-sections of the wrist, the finger and the earlobe drawn after the chapter's anatomy figure (Charlton et al. 2022). The pulse size is what the
 // photon model gives for each cross-section (the share of the returned light lost when the arteries swell), so it compares the sites only roughly.
@@ -941,7 +954,17 @@ function sites(g, rows = 3) {
   label(g, 420, 100, 'tissue under the sensor', { 'font-size': 20, fill: '#555' });
 }
 
+// ------------------------------------------------------------ the question before the placements are compared
+function placeAsk(g) {
+  ['wrist', 'finger', 'earlobe'].forEach((key, j) => { const cx = 400 + j * 400;
+    deviceIcon(g, key, cx, 210);
+    label(g, cx, 315, `${DEVICE[key][0]} (${key === 'earlobe' ? 'ear' : key})`, { 'font-size': 24, 'font-weight': 700 });
+    label(g, cx, 343, DEVICE[key][1], { 'font-size': 18, fill: '#777' }); });
+  ask(g, 450, ['The same green sensor is placed at each site.', 'Which site gives the largest pulse, and which gives the smallest?'], ['wrist (watch)', 'finger (ring)', 'ear (earbuds)']);
+}
+
 STEPS = [
+  { title: 'Sensor placement: which site gives the largest pulse?', draw: placeAsk },
   looping({ title: 'Sensor placement: wrist', draw: g => sites(g, 1) }),
   looping({ title: 'Sensor placement: wrist and finger', draw: g => sites(g, 2) }),
   looping({ title: 'Sensor placement: wrist, finger and ear', draw: g => sites(g, 3) }),

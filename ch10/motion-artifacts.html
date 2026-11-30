@@ -839,6 +839,19 @@ function choose(g, x, y, text, on, col, fn) {
   return w + 12;
 }
 
+// ------------------------------------------------------------ a question for the class, asked on the step before the one that answers it: a tag,
+// the question (one string per line) and lettered options. Returns the y below the last line.
+function ask(g, y, lines, opts = [], o = {}) {
+  const x = o.x || 150, k = el(g, 'g', {});
+  el(k, 'rect', { x, y: y - 30, width: 160, height: 40, rx: 20, fill: ORG });
+  el(k, 'text', { x: x + 80, y: y - 3, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
+  let yy = y + 52;
+  lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
+  yy += 8;
+  opts.forEach((s, i) => { el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: '#333' }, `(${'abcdefg'[i]})  ${s}`); yy += 40; });
+  return yy;
+}
+
 // ------------------------------------------------------------ chapter 10, motion artifacts: wrist PPG through a motion event with the paired accelerometer
 // (WESAD subject 2, the chapter's motion figure: band-passed, find_peaks as in the chapter, the motion threshold from the calm tail), why running is hard
 // (a synthetic run: the heart at 150 bpm and a motion artifact at the step rate on the dial, with the step frequency measured from the accelerometer and
@@ -929,6 +942,13 @@ function runSum(g, t) {
   runRow(el(g, 'g', { opacity: u(1) }), 300, 130, R.motion, ORG, 'arm motion while running', { m, right: `${val('cad')} steps/min` });
   runRow(el(g, 'g', { opacity: u(2) }), 500, 150, R.bp, '#444', 'what the sensor records: the two added together', { m, xt: true });
 }
+// the question before the peaks are counted
+function runAsk(g) {
+  const R = getRun(), c = val('cad');
+  runRow(g, 110, 210, R.bp, '#444', 'what the sensor records while running', { xt: true });
+  ask(g, 440, [`The heart beats at 150 bpm and the runner takes ${c} steps per minute.`, 'If we count the peaks in this signal, what heart rate do we get?'],
+    ['about 150 bpm', `about ${c} bpm`, `about ${150 + c} bpm`]);
+}
 function runPeaks(g, t) {
   const R = getRun(), n = inWin(R.a.p).length, ok = Math.abs(R.a.bpm - HR) <= 4;
   runRow(g, 200, 300, R.bp, '#444', 'peaks found in what the sensor records', { pk: R.a.p, xt: true, ghost: R.heart, right: `${n} peaks: ${Math.round(R.a.bpm)} bpm (true: 150)`, rcol: ok ? GRN : RED });
@@ -958,6 +978,7 @@ STEPS = [
   { title: 'How can the accelerometer flag the motion?', T: 2, draw: (g, t) => event(g, t, true) },
   { title: 'Running: the heartbeat alone', T: 1.4, draw: runHeart },
   { title: 'Running: heartbeat plus arm motion', T: 2, draw: runSum, ctl: ['c-cad'] },
+  { title: 'Running: what heart rate will counting peaks give?', draw: runAsk, ctl: ['c-cad'] },
   { title: 'Running: counting peaks', draw: runPeaks, ctl: ['c-cad'] },
   { title: 'Running: removing the step frequency with the accelerometer', T: 2.7, draw: running, ctl: ['c-cad'] },
 ];

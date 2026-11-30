@@ -840,6 +840,19 @@ function choose(g, x, y, text, on, col, fn) {
   return w + 12;
 }
 
+// ------------------------------------------------------------ a question for the class, asked on the step before the one that answers it: a tag,
+// the question (one string per line) and lettered options. Returns the y below the last line.
+function ask(g, y, lines, opts = [], o = {}) {
+  const x = o.x || 150, k = el(g, 'g', {});
+  el(k, 'rect', { x, y: y - 30, width: 160, height: 40, rx: 20, fill: ORG });
+  el(k, 'text', { x: x + 80, y: y - 3, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
+  let yy = y + 52;
+  lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
+  yy += 8;
+  opts.forEach((s, i) => { el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: '#333' }, `(${'abcdefg'[i]})  ${s}`); yy += 40; });
+  return yy;
+}
+
 // ------------------------------------------------------------ chapter 10, pre-processing: the raw worked example (BIDMC record 02, fingertip, 125 Hz),
 // where the drift and the noise sit in frequency next to the heart rate, the two halves of the band-pass as in the chapter's noise-removal figure
 // (drift and noise added to the clean recording, as there), and the 0.5 to 4 Hz band-pass on the recording itself. 2nd-order Butterworth, filtfilt.
@@ -951,12 +964,42 @@ function bpStep(g, t) {
   trace(k3, tt, y, f3.sx, f3.sy, DEEP, { w: 2.5 });
 }
 
+// ------------------------------------------------------------ 6 and 7: choosing the high-pass cutoff for a slow heart. A synthetic pulse at 40 bpm
+// (0.67 Hz) on a slow baseline, 20 s, band-passed with the high-pass cutoff on the dial and the low-pass at 4 Hz; 12 s from the middle are shown.
+// a slow heart does not stretch the pulse: the upstroke and the reflected wave keep their timing, followed by a long flat diastole
+const ATH_BPM = 40, athBeat = u => Math.exp(-(((u - 0.15) / 0.07) ** 2)) + 0.3 * Math.exp(-(((u - 0.32) / 0.1) ** 2));
+const ATH = [...Array(20 * FS)].map((_, i) => { const s = i / FS; return athBeat(s % (60 / ATH_BPM)) + 0.5 * Math.sin(2 * Math.PI * 0.12 * s) + 0.2 * Math.sin(2 * Math.PI * 0.05 * s + 1); });
+const AA = 4, AZ = 16, ath = i => i / FS - AA;
+function athRow(g, yy, h, v, col, name, right, rcol, pk, xt) {
+  const m = Math.max(...v.slice(AA * FS, AZ * FS).map(Math.abs)) * 1.1, c = mean(v.slice(AA * FS, AZ * FS));
+  const f = frame(g, { x: 170, y: yy, w: 1360, h, x0: 0, x1: AZ - AA, y0: -m, y1: m, noyl: true, xt: xt ? [0, 2, 4, 6, 8, 10, 12] : [], xf: v => v + ' s' });
+  el(g, 'text', { x: 170, y: yy - 12, 'font-size': 23, 'font-weight': 700, fill: col }, name);
+  if (right) el(g, 'text', { x: 1530, y: yy - 12, 'text-anchor': 'end', 'font-size': 23, 'font-weight': 700, fill: rcol || col, style: MONO }, right);
+  const w = v.map(x => x - c); trace(g, ath, w, f.sx, f.sy, col, { a: 0, b: AZ - AA, w: 2.8 });
+  (pk || []).forEach(p => { if (ath(p) >= 0 && ath(p) <= AZ - AA) el(g, 'circle', { cx: f.sx(ath(p)), cy: f.sy(w[p]), r: 8, fill: RED, stroke: '#fff', 'stroke-width': 2 }); });
+}
+function cutAsk(g) {
+  athRow(g, 120, 200, ATH, '#666', `raw PPG of a trained athlete at rest (${ATH_BPM} bpm, ${(ATH_BPM / 60).toFixed(2)} Hz)`, '', '', null, true);
+  ask(g, 440, ['A trained athlete can have a resting heart rate of 40 bpm.', 'Which high-pass cutoff still gives the right heart rate?'], ['0.5 Hz', '1 Hz', 'both', 'neither']);
+}
+let ATHC = null;
+function cutStep(g) {
+  const hp = val('hp');
+  if (!ATHC || ATHC.hp !== hp) { const y = bandpass(ATH, FS, hp, 4), sd = std(y.slice(AA * FS, AZ * FS)), p = findPeaks(y, Math.round(0.25 * FS), 0.5 * sd).filter(q => ath(q) >= 0 && ath(q) <= AZ - AA);
+    ATHC = { hp, y, p, bpm: p.length > 1 ? 60 * FS / mean(p.slice(1).map((q, i) => q - p[i])) : 0 }; }
+  const R = ATHC, ok = Math.abs(R.bpm - ATH_BPM) <= 3;
+  athRow(g, 110, 200, ATH, '#666', `raw PPG of a trained athlete at rest (${ATH_BPM} bpm)`, '', '', null, false);
+  athRow(g, 410, 230, R.y, DEEP, `after a band-pass of ${hp.toFixed(2)} to 4 Hz`, `${R.p.length} peaks: ${Math.round(R.bpm)} bpm (true: ${ATH_BPM})`, ok ? GRN : RED, R.p, true);
+}
+
 STEPS = [
   { title: 'What does a raw PPG recording look like?', T: 2.6, draw: rawStep },
   { title: 'Where do the drift and the noise lie in frequency?', T: 2.4, draw: bands },
   { title: 'How does high-pass filtering remove the drift?', T: 2, draw: hpStep, ctl: ['c-hp'] },
   { title: 'How does low-pass filtering remove the noise?', T: 2, draw: lpStep, ctl: ['c-lp'] },
   { title: 'What does band-pass filtering do to the recording?', T: 2.2, draw: bpStep, ctl: ['c-hp', 'c-lp'] },
+  { title: 'Choosing the high-pass cutoff for a slow heart', draw: cutAsk },
+  { title: 'Choosing the high-pass cutoff for a slow heart', draw: cutStep, ctl: ['c-hp'] },
 ];
 withSound(STEPS);
 start();

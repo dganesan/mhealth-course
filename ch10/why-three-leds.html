@@ -839,6 +839,19 @@ function choose(g, x, y, text, on, col, fn) {
   return w + 12;
 }
 
+// ------------------------------------------------------------ a question for the class, asked on the step before the one that answers it: a tag,
+// the question (one string per line) and lettered options. Returns the y below the last line.
+function ask(g, y, lines, opts = [], o = {}) {
+  const x = o.x || 150, k = el(g, 'g', {});
+  el(k, 'rect', { x, y: y - 30, width: 160, height: 40, rx: 20, fill: ORG });
+  el(k, 'text', { x: x + 80, y: y - 3, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
+  let yy = y + 52;
+  lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
+  yy += 8;
+  opts.forEach((s, i) => { el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: '#333' }, `(${'abcdefg'[i]})  ${s}`); yy += 40; });
+  return yy;
+}
+
 // ------------------------------------------------------------ chapter 10: why a watch has green, red and infrared LEDs. The watch, its back (Apple's
 // diagram) with the three LED colors marked, then the three colors one at a time: how far each reaches, and what it is used for.
 const BPM = 72, blood = s => pulse01(s * BPM / 60);
@@ -891,21 +904,63 @@ function watchFace(g) {
   label(g, cx, cy + 75, '72', { 'font-size': 64, 'font-weight': 700, fill: '#fff', style: MONO });
   label(g, cx, cy + 115, 'BPM', { 'font-size': 26, 'font-weight': 700, fill: RED });
 }
-function watchBackPhoto(g) {
-  const X = 150, Y = 110, k = 1300 / 900, P = ([x, y]) => [X + x * k, Y + y * k];
-  image(g, IMG_WATCH, X, Y, 1300, 533);
+function watchBackPhoto(g, W = 1300, X = 150, Y = 110) {
+  const k = W / 900, H = W * 533 / 1300, P = ([x, y]) => [X + x * k, Y + y * k], z = W / 1300;
+  image(g, IMG_WATCH, X, Y, W, H);
   // the clusters of green, red and infrared LEDs above and below the centre, and the infrared LEDs to its left and right
-  [[465, 198], [465, 328]].forEach(q => { const [x, y] = P(q); [GREEN_LED, LEDCOL.red, LEDCOL.infrared].forEach((c, i) => el(g, 'circle', { cx: x + (i - 1) * 16, cy: y, r: 7, fill: c, stroke: '#fff', 'stroke-width': 2 })); });
-  [[402, 265], [530, 265]].forEach(q => { const [x, y] = P(q); el(g, 'circle', { cx: x, cy: y, r: 24, fill: 'none', stroke: LEDCOL.infrared, 'stroke-width': 4 }); });
-  el(g, 'text', { x: X + 1300, y: Y + 560, 'text-anchor': 'end', 'font-size': 15, fill: '#888' }, 'image: Apple');
+  [[465, 198], [465, 328]].forEach(q => { const [x, y] = P(q); [GREEN_LED, LEDCOL.red, LEDCOL.infrared].forEach((c, i) => el(g, 'circle', { cx: x + (i - 1) * 16 * z, cy: y, r: 7 * z, fill: c, stroke: '#fff', 'stroke-width': 2 })); });
+  [[402, 265], [530, 265]].forEach(q => { const [x, y] = P(q); el(g, 'circle', { cx: x, cy: y, r: 24 * z, fill: 'none', stroke: LEDCOL.infrared, 'stroke-width': 4 }); });
+  el(g, 'text', { x: X + W, y: Y + H + 27 * z, 'text-anchor': 'end', 'font-size': 15, fill: '#888' }, 'image: Apple');
+}
+// the question before the colors are compared
+function ledAsk(g) {
+  watchBackPhoto(g, 900, 350, 70);
+  ask(g, 520, ['Which LED color would you use for each of these?'], ['heart rate during a run', 'blood oxygen', 'heart rate during sleep']);
+}
+
+// ------------------------------------------------------------ when the light path fails: the green panel on normal skin, under a tattoo (ink in the
+// skin absorbs the light before it reaches the capillaries) and on a cold wrist (narrowed capillaries hold less blood). Pulse sizes are illustrative.
+const FAIL = { normal: { name: 'normal skin', why: 'green reaches the capillaries', amp: 1 },
+  tattoo: { name: 'tattoo', why: 'ink absorbs green before the capillaries', amp: 0.15 },
+  cold: { name: 'cold hands', why: 'narrowed capillaries hold less blood', amp: 0.35 } };
+const INKRAYS = [{ pts: [[0, 0], [12, 22], [26, 30]], end: 'absorbed' }, { pts: [[0, 0], [30, 20], [52, 30]], end: 'absorbed' }, { pts: [[0, 0], [-10, 18], [6, 30]], end: 'absorbed' },
+  { pts: [[0, 0], [60, 24], [84, 30]], end: 'absorbed' }, { pts: [[0, 0], [40, 12], [110, 10], [150, 0]], end: 'back' }];
+const wobble = s => 0.06 * (Math.sin(2 * Math.PI * 3.1 * s) + Math.sin(2 * Math.PI * 5.3 * s + 1) + 0.7 * Math.sin(2 * Math.PI * 7.9 * s + 2));
+function fails(g) {
+  const s = clock();
+  Object.keys(FAIL).forEach((kind, j) => {
+    const F = FAIL[kind], x0 = 60 + j * 510, top = 150, led = x0 + 150, k = el(g, 'g', {}), cold = kind === 'cold', b = cold ? 0.55 * blood(s) : blood(s);
+    [[top, top + 30, '#f4ddca'], [top + 30, top + 55, '#f1cfc0'], [top + 55, top + 130, '#eec6b6'], [top + 130, top + 240, '#dca796']].forEach(([a, b2, f]) => el(k, 'rect', { x: x0, y: a, width: 450, height: b2 - a, fill: f }));
+    for (let x = x0 + 20; x < x0 + 440; x += 24) el(k, 'path', { d: `M${x},${top + 52} q6,${cold ? -10 : -20} 12,0`, fill: 'none', stroke: '#c9473f', 'stroke-width': cold ? 1 + b : 2 + 2 * b, opacity: cold ? 0.45 : 0.7 });
+    if (kind === 'tattoo') el(k, 'rect', { x: x0, y: top + 22, width: 450, height: 16, fill: '#2d3a55', opacity: 0.85 });
+    el(k, 'rect', { x: led - 50, y: top - 40, width: 250, height: 38, rx: 10, fill: '#3a4250' });
+    el(k, 'rect', { x: led - 18, y: top - 10, width: 36, height: 10, rx: 3, fill: GREEN_LED });
+    el(k, 'rect', { x: led + 130, y: top - 12, width: 40, height: 12, rx: 2, fill: '#111' });
+    label(k, x0 + 225, top - 54, F.name, { 'font-size': 26, 'font-weight': 700, fill: INK });
+    const R = kind === 'tattoo' ? INKRAYS : MINI.green;
+    rays(g, R.map(r => Object.assign({}, r, { pts: r.pts.map(([x, y]) => [led + x, top + y]) })), s, GREEN_LED, { blood: cold ? (t => 0.55 * blood(t)) : blood });
+    const a = Math.max(0, s - 4), e = Math.max(4, s), f = frame(g, { x: x0, y: top + 290, w: 450, h: 120, x0: a, x1: e, y0: -1.2, y1: 1.2, noyl: true });
+    const ts = [...Array(201)].map((_, i) => a + (Math.min(s, e) - a) * i / 200);
+    trace(g, i => ts[i], ts.map(v => F.amp * (0.5 - blood(v)) * 1.6 + wobble(v)), f.sx, f.sy, GREEN_LED, { w: 3 });
+    el(g, 'text', { x: x0, y: top + 280, 'font-size': 19, fill: '#555' }, 'light reaching the photodiode');
+    el(g, 'text', { x: x0, y: top + 460, 'font-size': 23, 'font-weight': 700, fill: kind === 'normal' ? GREEN_LED : RED }, F.why);
+  });
+  el(g, 'text', { x: 1530, y: 720, 'text-anchor': 'end', 'font-size': 17, fill: '#888' }, 'pulse sizes are illustrative');
+}
+function failAsk(g) {
+  watchFace(el(g, 'g', { transform: 'translate(360,20) scale(0.55)' }));
+  ask(g, 490, ['A watch can lose your heart rate over a wrist tattoo, or when your hands are cold. Why?'], [], { size: 28 });
 }
 
 STEPS = [
   { title: 'Apple Watch', draw: watchFace },
   { title: 'Back of an Apple Watch: green, red and infrared LEDs', draw: watchBackPhoto },
+  { title: 'Which LED color for which job?', draw: ledAsk },
   looping({ title: 'When is each LED color useful?', draw: g => colors(g, 1) }),
   looping({ title: 'When is each LED color useful?', draw: g => colors(g, 2) }),
   looping({ title: 'When is each LED color useful?', draw: g => colors(g, 3) }),
+  { title: 'When does the green light fail?', draw: failAsk },
+  looping({ title: 'When does the green light fail?', draw: fails }),
 ];
 withSound(STEPS);
 start();
