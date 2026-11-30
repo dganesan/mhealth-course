@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Oxygen and Blood Pressure</title>
+</head>
+<body>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #ffffff; --ink: #222222; --ink-2: #666666; --ink-3: #9a9a9a; --rule: #dcdcdc; --grid: #ececec; --ma: #2a78d6;
+    --sans: "Helvetica Neue", Helvetica, -apple-system, Arial, sans-serif;
+    --mono: Menlo, "SF Mono", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  #app { height: 100vh; padding: 10px 14px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; }
+  .head { padding: 4px 16px 0; }
+  h1 { margin: 0; font-size: clamp(24px, 2.4vw, 36px); font-weight: 700; letter-spacing: -0.01em; }
+  .main { user-select: none; -webkit-user-select: none; min-height: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 10px 16px; }
+  .main svg { width: 100%; height: 100%; display: block; }
+  svg text { font-family: var(--sans); }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 18px; border: 1px solid var(--rule); border-radius: 6px; background: #f6f7f9; }
+  button { font: inherit; font-size: 18px; color: var(--ink); background: #fff; border: 1px solid #9a9a9a; border-radius: 6px; padding: 9px 16px; cursor: pointer; }
+  button:hover { border-color: var(--ink); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--ma); color: #fff; border-color: var(--ma); font-weight: 700; min-width: 120px; }
+  .ctl { display: inline-flex; align-items: center; gap: 10px; margin-left: 10px; flex: 1; max-width: 640px; }
+  .ctl .lbl { font-family: var(--mono); font-size: 17px; color: var(--ink-2); white-space: nowrap; }
+  .ctl b { font-family: var(--mono); font-size: 18px; color: var(--ma); min-width: 3ch; }
+  input[type=range] { flex: 1; accent-color: var(--ma); height: 26px; }
+  .step { font-family: var(--mono); font-size: 17px; color: var(--ink-2); margin-left: auto; }
+  .hide { display: none !important; }
+</style>
+
+<div id="app">
+  <div class="head"><h1 id="title"></h1></div>
+  <div class="main"><svg id="fig" viewBox="0 0 1600 760"></svg></div>
+  <div class="bar">
+    <button id="prev" title="Previous step (←)">⏮ step</button>
+    <button id="next" title="Next step (→)">step ⏭</button>
+    <button id="play" class="primary" title="Play again (space)">▶ Play</button>
+    <span class="ctl" id="c-sat"><span class="lbl">oxygen saturation</span><input type="range" id="s-sat" min="70" max="100" step="1"><b id="v-sat"></b></span>
+    <span class="ctl" id="c-pwv"><span class="lbl">pulse wave speed</span><input type="range" id="s-pwv" min="4" max="12" step="0.5"><b id="v-pwv"></b></span>
+    <span class="step" id="stepno"></span>
+  </div>
+</div>
+
+<script>
+(() => {
+// ------------------------------------------------------------ shared by the chapter 7 pages (built by tools/ch7-pages/build.py)
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const el = (parent, tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
+const BLUE = '#2a78d6', DEEP = '#1d5fae', TINT = '#e8f1fd', GREY = '#9a9a9a', OK = '#1baf7a', BAD = '#d6453d';
+const CLS = { W: { name: 'Walking', col: '#2a78d6' }, R: { name: 'Running', col: '#7a3fb0' } };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const ease = u => { u = clamp01(u); return u * u * (3 - 2 * u); };
+// a rounded box with centred lines of text; kind is 'data' (grey), 'model' (white, blue edge), 'agg' (blue tint) or 'out' (blue tint, bold)
+function box(g, cx, cy, w, h, lines, kind = 'model', o = {}) {
+  const st = { data: ['#f6f7f9', GREY, '#222', 400], model: ['#fff', BLUE, '#222', 400], agg: [TINT, BLUE, DEEP, 700], out: [TINT, BLUE, DEEP, 700] }[kind];
+  const b = el(g, 'g', { opacity: o.opacity == null ? 1 : o.opacity });
+  el(b, 'rect', { x: cx - w / 2, y: cy - h / 2, width: w, height: h, rx: 12, fill: o.fill || st[0], stroke: o.stroke || st[1], 'stroke-width': kind === 'out' ? 3 : 2 });
+  const fs = o.fs || 23, n = lines.length;
+  lines.forEach((s, i) => el(b, 'text', { x: cx, y: cy + (o.dy || 0) + (i - (n - 1) / 2) * fs * 1.2 + fs * 0.36, 'text-anchor': 'middle', 'font-size': fs, 'font-weight': o.weight || st[3], fill: o.color || st[2] }, s));
+  return b;
+}
+// an arrow from (x1,y1) to (x2,y2), drawn up to fraction u of its length
+function arrow(g, x1, y1, x2, y2, u = 1, o = {}) {
+  if (u <= 0) return;
+  const x = x1 + (x2 - x1) * u, y = y1 + (y2 - y1) * u, a = Math.atan2(y2 - y1, x2 - x1), col = o.col || '#7a8ea8', w = o.w || 2.5;
+  el(g, 'line', { x1, y1, x2: x - Math.cos(a) * 8, y2: y - Math.sin(a) * 8, stroke: col, 'stroke-width': w, 'stroke-dasharray': o.dash || 'none' });
+  el(g, 'path', { d: `M${x},${y} L${x - Math.cos(a - 0.4) * 15},${y - Math.sin(a - 0.4) * 15} L${x - Math.cos(a + 0.4) * 15},${y - Math.sin(a + 0.4) * 15} Z`, fill: col });
+}
+// the small tree drawn in the book's figures: a root, two inner nodes, four leaves
+function miniTree(g, cx, cy, s, col = BLUE, opacity = 1) {
+  const t = el(g, 'g', { opacity });
+  const P = { r: [0, -1], a: [-0.7, -0.3], b: [0.7, -0.3], l: [[-1, 0.4], [-0.4, 0.4], [0.4, 0.4], [1, 0.4]] }, X = p => cx + p[0] * s, Y = p => cy + p[1] * s;
+  [[P.r, P.a], [P.r, P.b], [P.a, P.l[0]], [P.a, P.l[1]], [P.b, P.l[2]], [P.b, P.l[3]]].forEach(([p, q]) => el(t, 'line', { x1: X(p), y1: Y(p), x2: X(q), y2: Y(q), stroke: col, 'stroke-width': Math.max(1.5, s / 18) }));
+  el(t, 'circle', { cx: X(P.r), cy: Y(P.r), r: s * 0.13, fill: col });
+  [P.a, P.b].forEach(p => el(t, 'circle', { cx: X(p), cy: Y(p), r: s * 0.1, fill: col }));
+  P.l.forEach(p => el(t, 'circle', { cx: X(p), cy: Y(p), r: s * 0.085, fill: col, 'fill-opacity': 0.75 }));
+  return t;
+}
+// a numbered chip for one training window, coloured by its activity
+function chip(g, x, y, id, c, o = {}) {
+  const s = o.s || 1, w = 40 * s, h = 32 * s;
+  const k = el(g, 'g', { opacity: o.opacity == null ? 1 : o.opacity });
+  el(k, 'rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, rx: 6 * s, fill: CLS[c].col, stroke: o.ring || 'none', 'stroke-width': o.ring ? 4 : 0 });
+  el(k, 'text', { x, y: y + 7 * s, 'text-anchor': 'middle', 'font-size': 20 * s, 'font-weight': 700, fill: '#fff' }, id);
+  return k;
+}
+// a seeded random generator, so a page shows the same draw every time it loads
+function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// ------------------------------------------------------------ steps: each has a title, draw(g, t) and T, the length of its animation in seconds
+// `ctl` lists the ids of the bar controls the step shows; Play runs the animation
+let step = 0, t = 0, timer = null, STEPS = [];
+const PACE = 2.5;   // animations play this many times slower than their step times, to match talking through them
+function draw() {
+  const S = STEPS[step], svg = $('fig'); svg.innerHTML = '';
+  $('title').textContent = S.title; $('stepno').textContent = `step ${step + 1} of ${STEPS.length}`;
+  $('prev').disabled = step === 0; $('next').disabled = step === STEPS.length - 1 && (!S.T || t >= S.T);
+  $('play').classList.toggle('hide', !S.T); $('play').textContent = S.playLabel || '▶ Play';
+  document.querySelectorAll('.ctl').forEach(c => c.classList.toggle('hide', !(S.ctl || []).includes(c.id)));
+  S.draw(el(svg, 'g', {}), t);
+}
+function play() {
+  const S = STEPS[step]; clearInterval(timer); t = 0; if (S.reset) S.reset();
+  if (!S.T) { draw(); return; }
+  const t0 = performance.now();
+  timer = setInterval(() => { t = Math.min(S.T, (performance.now() - t0) / 1000 / PACE); if (t >= S.T) clearInterval(timer); draw(); }, 30);
+  draw();
+}
+// a step opens at the start of its animation and waits for Play; Back shows it finished
+function go(s, back = false) {
+  clearInterval(timer); step = Math.max(0, Math.min(STEPS.length - 1, s)); history.replaceState(null, '', '#' + (step + 1));
+  if (STEPS[step].enter) STEPS[step].enter();
+  t = back ? STEPS[step].T || 0 : 0; draw();
+}
+function start() {
+  // stepping forward first shows the end of the current step's animation, then moves on
+  const fwd = () => { const S = STEPS[step]; if (S.T && t < S.T) { clearInterval(timer); t = S.T; draw(); } else go(step + 1); };
+  $('prev').onclick = () => go(step - 1, true); $('next').onclick = fwd; $('play').onclick = () => play();
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'ArrowRight') fwd(); else if (e.key === 'ArrowLeft') go(step - 1, true);
+    else if (e.key === ' ' && STEPS[step].T) { e.preventDefault(); play(); }
+  });
+  go((parseInt(location.hash.slice(1), 10) || 1) - 1);
+}
+
+// ------------------------------------------------------------ shared by the chapter 9 pages: playing sound from the figure, and drawing waveforms
+const SR = 16000;
+const label = (g, x, y, s, o = {}) => el(g, 'text', Object.assign({ x, y, 'text-anchor': 'middle', 'font-size': 24, fill: '#222' }, o), s);
+// ------------------------------------------------------------ sound: one thing plays at a time; the figure redraws while it plays
+let AC = null, NOW = null;
+const BUF = {};
+function audio() { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); return AC; }
+function toBuf(x) { const b = audio().createBuffer(1, x.length, SR); b.copyToChannel(x, 0); return b; }
+// a WAV file carried in the page as base64, decoded once
+async function wavBuf(k, b64) {
+  if (!BUF[k]) { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); BUF[k] = await audio().decodeAudioData(u.buffer); }
+  return BUF[k];
+}
+function stopSound() { if (NOW) { const s = NOW.src; NOW = null; try { s.stop(); } catch (e) {} } }
+function sound(id, buf) {
+  const again = NOW && NOW.id === id; stopSound();
+  if (again) { draw(); return; }
+  const a = audio(), s = a.createBufferSource(); s.buffer = buf; s.connect(a.destination); s.start();
+  NOW = { id, src: s, t0: a.currentTime, dur: buf.duration };
+  s.onended = () => { if (NOW && NOW.src === s) { HEARD[id] = 1; NOW = null; draw(); } };
+  const tick = () => { if (NOW && NOW.src === s) { draw(); requestAnimationFrame(tick); } }; tick();
+}
+// how far through `id` the sound is (0 to 1), or -1 when it is not playing
+const playing = id => NOW && NOW.id === id ? Math.min(1, (AC.currentTime - NOW.t0) / NOW.dur) : -1;
+// how much of each clip has been heard on this step, so listening to a clip draws it
+let HEARD = {};
+const heard = id => { const p = playing(id); if (p >= 0) HEARD[id] = Math.max(HEARD[id] || 0, p); return HEARD[id] || 0; };
+// a play button drawn in the figure; it turns into a stop button while its sound plays
+function btn(g, x, y, text, id, get, col = BLUE) {
+  const on = playing(id) >= 0, w = 56 + text.length * 12.5, k = el(g, 'g', { style: 'cursor:pointer' });
+  el(k, 'rect', { x, y: y - 27, width: w, height: 46, rx: 9, fill: col, opacity: on ? 0.75 : 1 });
+  el(k, 'text', { x: x + w / 2, y: y + 4, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, (on ? '■ ' : '▶ ') + text);
+  k.addEventListener('click', async e => { e.stopPropagation(); sound(id, await get()); });
+  return w;
+}
+
+// ------------------------------------------------------------ drawing helpers
+// a waveform drawn as its min/max envelope, from x0 to x0 + w, up to fraction u of its length
+function envelope(g, lo, hi, x0, y, w, h, col, u = 1) {
+  const n = Math.floor(lo.length * u); if (n < 2) return;
+  const sx = i => x0 + i / (lo.length - 1) * w;
+  el(g, 'path', { d: 'M' + hi.slice(0, n).map((v, i) => sx(i).toFixed(1) + ',' + (y - v * h).toFixed(1)).join('L') + 'L' +
+    lo.slice(0, n).map((v, i) => sx(i).toFixed(1) + ',' + (y - v * h).toFixed(1)).reverse().join('L') + 'Z', fill: col, opacity: 0.85 });
+}
+function minmax(x, bins) {
+  const lo = [], hi = [], k = x.length / bins;
+  for (let b = 0; b < bins; b++) { let a = 1, z = -1; for (let i = Math.floor(b * k); i < Math.floor((b + 1) * k); i++) { a = Math.min(a, x[i]); z = Math.max(z, x[i]); } lo.push(a); hi.push(z); }
+  return { lo, hi };
+}
+function playhead(g, id, x0, w, dur, y1, y2) {
+  const p = playing(id); if (p < 0) return;
+  const x = x0 + Math.min(1, p * NOW.dur / dur) * w;
+  el(g, 'line', { x1: x, x2: x, y1, y2, stroke: '#222', 'stroke-width': 3 });
+}
+// a time axis for a clip of `dur` seconds drawn across width w, with a tick every second (every 5 s for long clips)
+function timeAxis(g, x0, w, dur, y) {
+  el(g, 'line', { x1: x0, x2: x0 + w, y1: y, y2: y, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+  for (let s = 0; s <= dur + 1e-9; s += dur > 12 ? 5 : 1) { const x = x0 + s / dur * w;
+    el(g, 'line', { x1: x, x2: x, y1: y, y2: y + 8, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+    label(g, x, y + 32, `${s} s`, { 'font-size': 19, fill: '#555' }); }
+}
+// every step stops the sound and forgets what was heard when it opens
+function withSound(steps) { steps.forEach(S => { const e = S.enter; S.enter = () => { stopSound(); HEARD = {}; if (e) e(); }; }); }
+
+// the spectrogram as an image: one column per window, low frequencies at the bottom, in the book's colour map (magma)
+const MAGMA = [[0, [0, 0, 4]], [0.25, [59, 15, 112]], [0.5, [140, 41, 129]], [0.75, [222, 73, 104]], [0.9, [254, 159, 109]], [1, [252, 253, 191]]];
+function magma(v) {
+  for (let i = 1; i < MAGMA.length; i++) if (v <= MAGMA[i][0]) {
+    const [a, ca] = MAGMA[i - 1], [b, cb] = MAGMA[i], u = (v - a) / (b - a);
+    return ca.map((c, j) => Math.round(c + (cb[j] - c) * u));
+  }
+  return MAGMA[MAGMA.length - 1][1];
+}
+function specURL(S) {
+  const s = atob(S.data), cv = document.createElement('canvas'); cv.width = S.cols; cv.height = S.bins;
+  const cx = cv.getContext('2d'), im = cx.createImageData(S.cols, S.bins);
+  for (let c = 0; c < S.cols; c++) for (let b = 0; b < S.bins; b++) {
+    const [r, g, bl] = magma(s.charCodeAt(c * S.bins + b) / 255), o = ((S.bins - 1 - b) * S.cols + c) * 4;
+    im.data[o] = r; im.data[o + 1] = g; im.data[o + 2] = bl; im.data[o + 3] = 255;
+  }
+  cx.putImageData(im, 0, 0); return cv.toDataURL();
+}
+
+// ------------------------------------------------------------ the activity-recognition pipeline, applied to a recording
+// the IMU pipeline, applied to a recording: `sig` is the recording's envelope, `out` the two answers the classifier chooses between
+function pipeline(g, t, sig, what, out, last, notes = [], col = DEEP) {
+  const W = 260, H = 220, Y = 120, xs = [40, 400, 760, 1120], u = i => clamp01((t - 0.6 * i) / 0.5), ANG = '#d6453d';
+  const names = [what, 'cut into 20 to 40 ms windows', 'extract features', 'train a classifier'], n = sig.lo.length;
+  const top = Math.max(...sig.hi, ...sig.lo.map(v => -v)), sh = 85 / top;   // each recording fills its box, whatever its level
+  xs.forEach((x, i) => {
+    const k = el(g, 'g', { opacity: u(i) });
+    el(k, 'rect', { x, y: Y, width: W, height: H, rx: 12, fill: '#f6f8fb', stroke: i === 2 ? ANG : '#d4dbe5', 'stroke-width': i === 2 ? 3 : 2 });
+    if (i === 0) envelope(k, sig.lo, sig.hi, x + 15, Y + H / 2, W - 30, sh, col);
+    if (i === 1) { const a = Math.floor(n * 0.30), b = Math.floor(n * 0.42);
+      for (let w = 0; w < 4; w++) el(k, 'rect', { x: x + 15 + w * (W - 30) / 4, y: Y + 18, width: (W - 30) / 4, height: H - 36, fill: w % 2 ? '#e3ecf8' : '#fff' });
+      const zt = Math.max(...sig.hi.slice(a, b), ...sig.lo.slice(a, b).map(v => -v));
+      envelope(k, sig.lo.slice(a, b), sig.hi.slice(a, b), x + 15, Y + H / 2, W - 30, 85 / zt, col);
+      for (let w = 1; w < 4; w++) el(k, 'line', { x1: x + 15 + w * (W - 30) / 4, x2: x + 15 + w * (W - 30) / 4, y1: Y + 12, y2: Y + H - 12, stroke: '#666', 'stroke-width': 2, 'stroke-dasharray': '6 4' }); }
+    if (i === 2) label(k, x + W / 2, Y + H / 2 + 30, '?', { 'font-size': 96, 'font-weight': 700, fill: ANG });
+    if (i === 3) miniTree(k, x + W / 2, Y + H / 2 + 10, 72, BLUE);
+    label(k, x + W / 2, Y + H + 44, names[i], { 'font-size': 23, 'font-weight': 700, fill: i === 2 ? ANG : '#222' });
+    if (i) arrow(g, xs[i - 1] + W + 12, Y + H / 2, x - 12, Y + H / 2, u(i));
+  });
+  arrow(g, xs[3] + W + 12, Y + H / 2, xs[3] + W + 70, Y + H / 2, u(4));
+  const o = el(g, 'g', { opacity: u(4) });
+  out.forEach((s, j) => el(o, 'text', { x: xs[3] + W + 82, y: Y + H / 2 - 6 + j * 32, 'font-size': 22, 'font-weight': 700, fill: '#444' }, s));
+  const b = el(g, 'g', { opacity: clamp01((t - 3.2) / 0.5) });
+  [[xs[0], xs[1] + W, 'as for the IMU'], [xs[3], xs[3] + W, 'as for the IMU']].forEach(([a, z, s]) => {
+    el(b, 'path', { d: `M${a},430 v18 H${z} v-18`, fill: 'none', stroke: BLUE, 'stroke-width': 3 });
+    label(b, (a + z) / 2, 486, s, { 'font-size': 23, 'font-weight': 700, fill: BLUE }); });
+  el(b, 'path', { d: `M${xs[2]},430 v18 H${xs[2] + W} v-18`, fill: 'none', stroke: ANG, 'stroke-width': 3 });
+  label(b, xs[2] + W / 2, 486, 'new for audio', { 'font-size': 23, 'font-weight': 700, fill: ANG });
+  notes.forEach((s, j) => label(b, xs[2] + W / 2, 524 + j * 30, s, { 'font-size': 20, fill: j ? '#333' : '#555', 'font-style': j ? 'normal' : 'italic' }));
+  const q = el(g, 'g', { opacity: clamp01((t - 3.9) / 0.5) });
+  label(q, 800, 660, last, { 'font-size': 30, 'font-weight': 700 });
+}
+
+// ------------------------------------------------------------ rows of clips and pitch plots, for pages whose data D maps a key to a clip
+// ({label, dur, hop, lo, hi, db, f0, wav or mp3}); X0 and WW are the page's time axis, colOf(key) its colour for a clip
+// rows of clips, each a waveform on a shared time scale with a listen button
+// `fit` scales each clip to fill its row; without it, clips keep their recorded levels (so a quiet mood looks quiet)
+function rows(g, keys, y0, gap, h, dur, fit = false) {
+  dur = dur || Math.max(...keys.map(k => D[k].dur));
+  keys.forEach((k, r) => {
+    const y = y0 + r * gap, w = D[k].dur / dur * WW, col = colOf(k);
+    el(g, 'text', { x: 40, y: y - 12, 'font-size': 25, 'font-weight': 700, fill: col }, D[k].label);
+    btn(g, 40, y + 28, 'listen', k, () => wavBuf(k, D[k].wav || D[k].mp3), col);
+    el(g, 'line', { x1: X0, x2: X0 + WW, y1: y, y2: y, stroke: '#e3e3e3', 'stroke-width': 1.5 });
+    const pk = fit ? Math.max(...D[k].hi, ...D[k].lo.map(v => -v)) : 1;
+    envelope(g, D[k].lo, D[k].hi, X0, y, w, h / pk, col);
+    playhead(g, k, X0, w, D[k].dur, y - h - 5, y + h + 5);
+  });
+  timeAxis(g, X0, WW, dur, y0 + (keys.length - 1) * gap + h + 25);
+}
+// pitch contours of several clips on one plot, x from x0 to x0 + w, between y0 and y1; `rel` plots each relative to its own median
+function pitchPlot(g, keys, x0, w, y0, y1, lo, hi, ticks, unit, rel = false, dur) {
+  dur = dur || Math.max(...keys.map(k => D[k].dur));
+  const sy = v => y1 - (v - lo) / (hi - lo) * (y1 - y0);
+  ticks.forEach(v => { el(g, 'line', { x1: x0, x2: x0 + w, y1: sy(v), y2: sy(v), stroke: '#ececec', 'stroke-width': 1.5 });
+    el(g, 'text', { x: x0 - 12, y: sy(v) + 7, 'text-anchor': 'end', 'font-size': 19, style: 'font-family: var(--mono)', fill: '#666' }, (rel && v > 0 ? '+' : '') + v); });
+  el(g, 'text', { x: x0 - 75, y: (y0 + y1) / 2, 'text-anchor': 'middle', 'font-size': 21, fill: '#444', transform: `rotate(-90 ${x0 - 75} ${(y0 + y1) / 2})` }, unit);
+  keys.forEach(k => {
+    const C = D[k], v = C.f0.filter(x => x).sort((a, b) => a - b), med = v[Math.floor(v.length / 2)], col = colOf(k);
+    C.f0.forEach((f, i) => { if (!f) return; const val = rel ? 100 * (f - med) / med : f; if (val < lo || val > hi) return;
+      el(g, 'circle', { cx: x0 + i * C.hop / dur * w, cy: sy(val), r: 4, fill: col }); });
+  });
+}
+function pick(g, x, y, text, on, col, fn) {
+  const w = 30 + text.length * 13, k = el(g, 'g', { style: 'cursor:pointer' });
+  el(k, 'rect', { x, y: y - 26, width: w, height: 44, rx: 8, fill: on ? col : '#fff', stroke: col, 'stroke-width': 2.5 });
+  el(k, 'text', { x: x + w / 2, y: y + 4, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: on ? '#fff' : col }, text);
+  k.addEventListener('click', e => { e.stopPropagation(); fn(); });
+  return w + 12;
+}
+
+
+// Butterworth IIR design + filtering, mirroring scipy.signal.butter / lfilter / filtfilt.
+// Design path: analog Butterworth prototype (zpk) -> lp2lp / lp2hp / lp2bp / lp2bs -> bilinear -> SOS.
+// Usage:
+//   const sos = butter(4, 100, 1000, 'lowpass');            // cutoff Hz, fs Hz
+//   const sos = butter(4, [58, 62], 1000, 'bandstop');
+//   const y = sosfilt(sos, x);                              // causal (lfilter)
+//   const y = sosfiltfilt(sos, x);                          // zero-phase (filtfilt)
+//   const mag = sosFreqz(sos, fHz, fs);                     // |H| at one frequency
+(function (global) {
+  // ---- minimal complex arithmetic
+  const C = (re, im = 0) => ({ re, im });
+  const cadd = (a, b) => C(a.re + b.re, a.im + b.im);
+  const csub = (a, b) => C(a.re - b.re, a.im - b.im);
+  const cmul = (a, b) => C(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
+  const cdiv = (a, b) => { const d = b.re * b.re + b.im * b.im; return C((a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d); };
+  const csqrt = a => { const r = Math.hypot(a.re, a.im); const re = Math.sqrt(Math.max(0, (r + a.re) / 2)); const im = Math.sign(a.im || 1) * Math.sqrt(Math.max(0, (r - a.re) / 2)); return C(re, im); };
+  const cscale = (a, s) => C(a.re * s, a.im * s);
+
+  function buttap(N) { // analog prototype poles, unit cutoff
+    const p = [];
+    for (let k = 1; k <= N; k++) { const th = Math.PI * (2 * k - 1) / (2 * N); p.push(C(-Math.sin(th), Math.cos(th))); }
+    return { z: [], p, k: 1 };
+  }
+  function lp2lp(zpk, wo) { return { z: zpk.z.map(v => cscale(v, wo)), p: zpk.p.map(v => cscale(v, wo)), k: zpk.k * Math.pow(wo, zpk.p.length - zpk.z.length) }; }
+  function lp2hp(zpk, wo) {
+    const z = zpk.z.map(v => cdiv(C(wo), v)), p = zpk.p.map(v => cdiv(C(wo), v));
+    const deg = zpk.p.length - zpk.z.length;
+    for (let i = 0; i < deg; i++) z.push(C(0));
+    let num = C(1), den = C(1);
+    zpk.z.forEach(v => { num = cmul(num, cscale(v, -1)); });
+    zpk.p.forEach(v => { den = cmul(den, cscale(v, -1)); });
+    const kk = cdiv(num, den);
+    return { z, p, k: zpk.k * kk.re };
+  }
+  function lp2bp(zpk, wo, bw) {
+    const deg = zpk.p.length - zpk.z.length;
+    const tr = v => { const s = cscale(v, bw / 2); const r = csqrt(csub(cmul(s, s), C(wo * wo))); return [cadd(s, r), csub(s, r)]; };
+    const z = [], p = [];
+    zpk.z.forEach(v => z.push(...tr(v)));
+    zpk.p.forEach(v => p.push(...tr(v)));
+    for (let i = 0; i < deg; i++) z.push(C(0));
+    return { z, p, k: zpk.k * Math.pow(bw, deg) };
+  }
+  function lp2bs(zpk, wo, bw) {
+    const deg = zpk.p.length - zpk.z.length;
+    const tr = v => { const s = cdiv(C(bw / 2), v); const r = csqrt(csub(cmul(s, s), C(wo * wo))); return [cadd(s, r), csub(s, r)]; };
+    const z = [], p = [];
+    zpk.z.forEach(v => z.push(...tr(v)));
+    zpk.p.forEach(v => p.push(...tr(v)));
+    for (let i = 0; i < deg; i++) { z.push(C(0, wo)); z.push(C(0, -wo)); }
+    let num = C(1), den = C(1);
+    zpk.z.forEach(v => { num = cmul(num, cscale(v, -1)); });
+    zpk.p.forEach(v => { den = cmul(den, cscale(v, -1)); });
+    const kk = cdiv(num, den);
+    return { z, p, k: zpk.k * kk.re };
+  }
+  function bilinear(zpk, fs) {
+    const fs2 = 2 * fs;
+    const deg = zpk.p.length - zpk.z.length;
+    const tr = v => cdiv(cadd(C(fs2), v), csub(C(fs2), v));
+    const z = zpk.z.map(tr), p = zpk.p.map(tr);
+    for (let i = 0; i < deg; i++) z.push(C(-1));
+    let num = C(1), den = C(1);
+    zpk.z.forEach(v => { num = cmul(num, csub(C(fs2), v)); });
+    zpk.p.forEach(v => { den = cmul(den, csub(C(fs2), v)); });
+    const kk = cdiv(num, den);
+    return { z, p, k: zpk.k * kk.re };
+  }
+  // pair conjugates -> second-order sections [b0,b1,b2,a0,a1,a2]
+  function zpk2sos(zpk) {
+    const pairUp = arr => {
+      const rest = arr.slice(); const pairs = [];
+      while (rest.length) {
+        const a = rest.shift();
+        if (Math.abs(a.im) < 1e-9) { // real: pair with the nearest real
+          let j = rest.findIndex(v => Math.abs(v.im) < 1e-9);
+          if (j >= 0) { pairs.push([a, rest.splice(j, 1)[0]]); } else pairs.push([a]);
+        } else {
+          let j = rest.findIndex(v => Math.abs(v.re - a.re) < 1e-7 && Math.abs(v.im + a.im) < 1e-7);
+          if (j >= 0) { pairs.push([a, rest.splice(j, 1)[0]]); } else pairs.push([a, C(a.re, -a.im)]);
+        }
+      }
+      return pairs;
+    };
+    const poly = pr => { // (x - r1)(x - r2) -> real coefficients [1, c1, c2]
+      if (pr.length === 1) return [1, -pr[0].re, 0];
+      const s = cadd(pr[0], pr[1]), m = cmul(pr[0], pr[1]);
+      return [1, -s.re, m.re];
+    };
+    // sort poles by closeness to the unit circle so each section pairs zeros nearby (stability of cascade)
+    const P = zpk.p.slice().sort((a, b) => Math.hypot(b.re, b.im) - Math.hypot(a.re, a.im));
+    const Z = zpk.z.slice();
+    const pp = pairUp(P);
+    const sos = [];
+    pp.forEach((pair, idx) => {
+      // choose the zero(s) nearest this pole pair
+      const zs = [];
+      for (let n = 0; n < pair.length && Z.length; n++) {
+        let best = 0, bd = Infinity;
+        Z.forEach((v, j) => { const d = Math.hypot(v.re - pair[0].re, Math.abs(v.im) - Math.abs(pair[0].im)); if (d < bd) { bd = d; best = j; } });
+        const zz = Z.splice(best, 1)[0];
+        zs.push(zz);
+        if (Math.abs(zz.im) > 1e-9) { // also remove its conjugate
+          const cj = Z.findIndex(v => Math.abs(v.re - zz.re) < 1e-7 && Math.abs(v.im + zz.im) < 1e-7);
+          if (cj >= 0) { zs.push(Z.splice(cj, 1)[0]); n++; }
+        }
+      }
+      const b = zs.length ? poly(zs) : [1, 0, 0];
+      const a = poly(pair);
+      const g = idx === 0 ? zpk.k : 1;
+      sos.push([b[0] * g, b[1] * g, b[2] * g, a[0], a[1], a[2]]);
+    });
+    return sos;
+  }
+
+  function butter(N, cutoffHz, fs, btype = 'lowpass') {
+    const warp = f => 2 * fs * Math.tan(Math.PI * f / fs);
+    let zpk = buttap(N);
+    if (btype === 'lowpass') zpk = lp2lp(zpk, warp(cutoffHz));
+    else if (btype === 'highpass') zpk = lp2hp(zpk, warp(cutoffHz));
+    else {
+      const w1 = warp(cutoffHz[0]), w2 = warp(cutoffHz[1]);
+      const bw = w2 - w1, wo = Math.sqrt(w1 * w2);
+      zpk = btype === 'bandpass' ? lp2bp(zpk, wo, bw) : lp2bs(zpk, wo, bw);
+    }
+    return zpk2sos(bilinear(zpk, fs));
+  }
+
+  function sosfilt(sos, x, zi) { // direct form II transposed, per section
+    let y = Float64Array.from(x);
+    const st = zi || sos.map(() => [0, 0]);
+    sos.forEach(([b0, b1, b2, a0, a1, a2], s) => {
+      const z = st[s]; const out = new Float64Array(y.length);
+      for (let n = 0; n < y.length; n++) {
+        const xn = y[n];
+        const yn = b0 * xn + z[0];
+        z[0] = b1 * xn - a1 * yn + z[1];
+        z[1] = b2 * xn - a2 * yn;
+        out[n] = yn;
+      }
+      y = out;
+    });
+    return y;
+  }
+  // steady-state initial conditions for a step of amplitude 1 (like scipy sosfilt_zi)
+  function sosfiltZi(sos) {
+    let scale = 1;
+    return sos.map(([b0, b1, b2, a0, a1, a2]) => {
+      // solve for zi such that output is constant for constant input (scale)
+      const g = (b0 + b1 + b2) / (1 + a1 + a2); // dc gain of this section
+      const z0 = scale * ((b1 - a1 * b0) + (b2 - a2 * b0)) / (1 + a1 + a2) * 1; // approx via steady state
+      // exact: z1 = scale*(b2 - a2*b0)... use the standard linear solve
+      // Steady state: y = g*scale; z0 = y - b0*scale; z1 = z0 - (b1*scale - a1*y)
+      const y = g * scale;
+      const zz0 = y - b0 * scale;
+      const zz1 = zz0 - (b1 * scale - a1 * y);
+      scale = y;
+      return [zz0, zz1];
+    });
+  }
+  function sosfiltfilt(sos, x) {
+    const n = x.length;
+    const pad = Math.min(n - 1, 3 * 3 * sos.length); // ~ 3 * (order) samples (scipy: 3*max(len(a),len(b)))
+    // odd extension
+    const ext = new Float64Array(n + 2 * pad);
+    for (let i = 0; i < pad; i++) ext[i] = 2 * x[0] - x[pad - i];
+    for (let i = 0; i < n; i++) ext[pad + i] = x[i];
+    for (let i = 0; i < pad; i++) ext[pad + n + i] = 2 * x[n - 1] - x[n - 2 - i];
+    const zi = sosfiltZi(sos);
+    let y = sosfilt(sos, ext, zi.map(z => [z[0] * ext[0], z[1] * ext[0]]));
+    y.reverse();
+    y = sosfilt(sos, y, zi.map(z => [z[0] * y[0], z[1] * y[0]]));
+    y.reverse();
+    return y.slice(pad, pad + n);
+  }
+  function sosFreqz(sos, fHz, fs) { // magnitude response at a frequency (Hz)
+    const w = 2 * Math.PI * fHz / fs;
+    const e1 = C(Math.cos(-w), Math.sin(-w)), e2 = C(Math.cos(-2 * w), Math.sin(-2 * w));
+    let H = C(1);
+    sos.forEach(([b0, b1, b2, a0, a1, a2]) => {
+      const num = cadd(C(b0), cadd(cscale(e1, b1), cscale(e2, b2)));
+      const den = cadd(C(a0), cadd(cscale(e1, a1), cscale(e2, a2)));
+      H = cmul(H, cdiv(num, den));
+    });
+    return Math.hypot(H.re, H.im);
+  }
+  function sosPhase(sos, fHz, fs) {
+    const w = 2 * Math.PI * fHz / fs;
+    const e1 = C(Math.cos(-w), Math.sin(-w)), e2 = C(Math.cos(-2 * w), Math.sin(-2 * w));
+    let H = C(1);
+    sos.forEach(([b0, b1, b2, a0, a1, a2]) => {
+      const num = cadd(C(b0), cadd(cscale(e1, b1), cscale(e2, b2)));
+      const den = cadd(C(a0), cadd(cscale(e1, a1), cscale(e2, a2)));
+      H = cmul(H, cdiv(num, den));
+    });
+    return Math.atan2(H.im, H.re);
+  }
+
+  // ---- real FFT magnitude (radix-2, zero-padded), returns {f, mag} one-sided, mag scaled 2/N
+  function rfftMag(x, fs) {
+    let N = 1; while (N < x.length) N <<= 1;
+    const re = new Float64Array(N), im = new Float64Array(N);
+    for (let i = 0; i < x.length; i++) re[i] = x[i];
+    for (let i = 1, j = 0; i < N; i++) { // bit reversal
+      let bit = N >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+    }
+    for (let len = 2; len <= N; len <<= 1) {
+      const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < N; i += len) {
+        let cr = 1, ci = 0;
+        for (let j = 0; j < len / 2; j++) {
+          const ur = re[i + j], ui = im[i + j];
+          const vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
+          const vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
+          re[i + j] = ur + vr; im[i + j] = ui + vi;
+          re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+        }
+      }
+    }
+    const half = N / 2 + 1, f = new Float64Array(half), mag = new Float64Array(half);
+    for (let k = 0; k < half; k++) { f[k] = k * fs / N; mag[k] = 2 * Math.hypot(re[k], im[k]) / x.length; }
+    return { f, mag };
+  }
+
+  const api = { butter, sosfilt, sosfiltfilt, sosFreqz, sosPhase, rfftMag };
+  if (typeof module !== 'undefined') module.exports = api;
+  global.Butter = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// ------------------------------------------------------------ shared by the chapter 10 pages (after tools/ch7-pages/common.js, tools/ch9-pages/audio.js
+// for the listen buttons, and butter.js for the filters)
+const RED = '#d6453d', PUR = '#7a3fb0', GRN = '#1baf7a', GREEN_LED = '#2fa84f', ORG = '#e8a21a', INK = '#222';
+const MONO = 'font-family: var(--mono)';
+const { butter, sosfiltfilt } = window.Butter;
+const bandpass = (x, fs, lo = 0.5, hi = 4, N = 2) => Array.from(sosfiltfilt(butter(N, [lo, hi], fs, 'bandpass'), x));
+const highpass = (x, fs, f, N = 2) => Array.from(sosfiltfilt(butter(N, f, fs, 'highpass'), x));
+const lowpass = (x, fs, f, N = 2) => Array.from(sosfiltfilt(butter(N, f, fs, 'lowpass'), x));
+const mean = v => v.reduce((a, b) => a + b, 0) / v.length;
+const std = v => { const m = mean(v); return Math.sqrt(mean(v.map(x => (x - m) * (x - m)))); };
+const median = v => { const s = v.slice().sort((a, b) => a - b), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+const rmssd = ibi => Math.sqrt(mean(ibi.slice(1).map((v, i) => (v - ibi[i]) ** 2)));
+
+// ------------------------------------------------------------ scipy.signal.find_peaks with distance and prominence, in scipy's order:
+// local maxima (the middle of a flat top), then distance (taller peaks first), then prominence
+function findPeaks(x, distance = 1, prominence = 0) {
+  let pk = [];
+  for (let i = 1; i < x.length - 1;) {
+    if (x[i - 1] < x[i]) { let j = i; while (j + 1 < x.length - 1 && x[j + 1] === x[i]) j++;
+      if (x[j + 1] < x[i]) { pk.push((i + j) >> 1); i = j + 1; continue; } i = j; }
+    i++;
+  }
+  if (distance > 1) {
+    const keep = pk.map(() => true), order = pk.map((_, i) => i).sort((a, b) => x[pk[b]] - x[pk[a]]);
+    order.forEach(i => { if (!keep[i]) return;
+      for (let k = i - 1; k >= 0 && pk[i] - pk[k] < distance; k--) keep[k] = false;
+      for (let k = i + 1; k < pk.length && pk[k] - pk[i] < distance; k++) keep[k] = false; });
+    pk = pk.filter((_, i) => keep[i]);
+  }
+  return pk.filter(p => prom(x, p) >= prominence);
+}
+function prom(x, p) {
+  let lm = x[p], rm = x[p];
+  for (let i = p - 1; i >= 0 && x[i] <= x[p]; i--) lm = Math.min(lm, x[i]);
+  for (let i = p + 1; i < x.length && x[i] <= x[p]; i++) rm = Math.min(rm, x[i]);
+  return x[p] - Math.max(lm, rm);
+}
+
+// ------------------------------------------------------------ axes and traces. frame() draws a grid, ticks and axis titles in the box (x, y, w, h)
+// for the data ranges [x0, x1] and [y0, y1], and returns the two scales
+function frame(g, o) {
+  const sx = v => o.x + (v - o.x0) / (o.x1 - o.x0) * o.w, sy = v => o.y + o.h - (v - o.y0) / (o.y1 - o.y0) * o.h;
+  const xf = o.xf || (v => v), yf = o.yf || (v => v);
+  (o.yt || []).forEach(v => { el(g, 'line', { x1: o.x, x2: o.x + o.w, y1: sy(v), y2: sy(v), stroke: '#ececec', 'stroke-width': 1.5 });
+    if (!o.noyl) el(g, 'text', { x: o.x - 12, y: sy(v) + 7, 'text-anchor': 'end', 'font-size': 19, style: MONO, fill: '#666' }, yf(v)); });
+  (o.xt || []).forEach(v => { if (o.xgrid) el(g, 'line', { x1: sx(v), x2: sx(v), y1: o.y, y2: o.y + o.h, stroke: '#ececec', 'stroke-width': 1.5 });
+    el(g, 'line', { x1: sx(v), x2: sx(v), y1: o.y + o.h, y2: o.y + o.h + 7, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+    el(g, 'text', { x: sx(v), y: o.y + o.h + 30, 'text-anchor': 'middle', 'font-size': 19, style: MONO, fill: '#666' }, xf(v)); });
+  el(g, 'line', { x1: o.x, x2: o.x + o.w, y1: o.y + o.h, y2: o.y + o.h, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+  if (o.xl) el(g, 'text', { x: o.x + o.w / 2, y: o.y + o.h + 62, 'text-anchor': 'middle', 'font-size': 21, fill: '#444' }, o.xl);
+  if (o.yl) { const yx = o.x - (o.ylx || 70), ym = o.y + o.h / 2;
+    el(g, 'text', { x: yx, y: ym, 'text-anchor': 'middle', 'font-size': 21, fill: '#444', transform: `rotate(-90 ${yx} ${ym})` }, o.yl); }
+  return { sx, sy };
+}
+// a trace through (t[i], v[i]) for the samples with t in [a, b], thinned to about two points per pixel
+function trace(g, t, v, sx, sy, col, o = {}) {
+  const a = o.a == null ? -Infinity : o.a, b = o.b == null ? Infinity : o.b, idx = [];
+  for (let i = 0; i < v.length; i++) if (t(i) >= a && t(i) <= b && v[i] != null) idx.push(i);
+  if (idx.length < 2) return;
+  const px = Math.abs(sx(t(idx[idx.length - 1])) - sx(t(idx[0]))), k = Math.max(1, Math.floor(idx.length / (px * 2)));
+  let d = ''; for (let j = 0; j < idx.length; j += k) { const i = idx[j]; d += (j ? 'L' : 'M') + sx(t(i)).toFixed(1) + ',' + sy(v[i]).toFixed(1); }
+  el(g, 'path', { d, fill: 'none', stroke: col, 'stroke-width': o.w || 3, 'stroke-linejoin': 'round', 'stroke-dasharray': o.dash || 'none', opacity: o.opacity == null ? 1 : o.opacity });
+}
+// a legend in the top right corner of a panel whose right edge is at x: [[colour, text, dashed?], ...]
+function legend(g, x, y, items, o = {}) {
+  const w = 70 + Math.max(...items.map(i => i[1].length)) * 12.6, h = 16 + items.length * 34;
+  el(g, 'rect', { x: x - w, y, width: w, height: h, rx: 8, fill: '#fff', 'fill-opacity': 0.9, stroke: '#d9d9d9', 'stroke-width': 1.5 });
+  items.forEach(([c, s, dash, dot], i) => { const yy = y + 25 + i * 34;
+    if (dot) el(g, 'circle', { cx: x - w + 30, cy: yy, r: 8, fill: c, stroke: '#fff', 'stroke-width': 2 });
+    else el(g, 'line', { x1: x - w + 14, x2: x - w + 46, y1: yy, y2: yy, stroke: c, 'stroke-width': 4, 'stroke-dasharray': dash ? '9 5' : 'none' });
+    el(g, 'text', { x: x - w + 58, y: yy + 8, 'font-size': o.fs || 22, fill: INK }, s); });
+}
+const halo = { 'paint-order': 'stroke', stroke: '#fff', 'stroke-width': 6, 'stroke-linejoin': 'round' };
+const bottom = (g, s, y = 700, o = {}) => label(g, 800, y, s, Object.assign({ 'font-size': 26, 'font-weight': 700 }, o));
+// a bracket under or over a span, with a label
+function span(g, x1, x2, y, s, col = INK, up = false) {
+  const d = up ? -10 : 10;
+  el(g, 'path', { d: `M${x1},${y - d} V${y} H${x2} V${y - d}`, fill: 'none', stroke: col, 'stroke-width': 2.5 });
+  label(g, (x1 + x2) / 2, y + (up ? -16 : 30), s, Object.assign({ 'font-size': 21, 'font-weight': 700, fill: col }, halo));
+}
+
+// ------------------------------------------------------------ a step that redraws continuously while it is open (a beating vessel, photons)
+let CLOCK0 = performance.now();
+const clock = () => (performance.now() - CLOCK0) / 1000;
+function looping(S) {
+  const e = S.enter;
+  S.enter = () => { if (e) e(); CLOCK0 = performance.now(); const me = S;
+    const tick = () => { if (STEPS[step] !== me) return; draw(); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick); };
+  return S;
+}
+
+// ------------------------------------------------------------ one heartbeat's pulse (a systolic wave and a smaller reflected wave), phase 0 to 1
+const pulseAt = p => { p = ((p % 1) + 1) % 1; return Math.exp(-(((p - 0.2) / 0.08) ** 2)) + 0.42 * Math.exp(-(((p - 0.47) / 0.11) ** 2)); };
+const PULSE_MAX = (() => { let m = 0; for (let p = 0; p < 1; p += 0.001) m = Math.max(m, pulseAt(p)); return m; })();
+const pulse01 = p => pulseAt(p) / PULSE_MAX;
+
+// ------------------------------------------------------------ sounds: a short click at each beat time (seconds), for listening to a rhythm
+function clicks(times, dur) {
+  const a = audio(), n = Math.ceil((dur + 0.2) * SR), x = new Float32Array(n);
+  times.forEach(t => { const i0 = Math.round(t * SR);
+    for (let k = 0; k < 0.06 * SR && i0 + k < n; k++) x[i0 + k] += 0.7 * Math.sin(2 * Math.PI * 70 * k / SR) * Math.exp(-k / (0.012 * SR)) + 0.25 * Math.sin(2 * Math.PI * 140 * k / SR) * Math.exp(-k / (0.006 * SR)); });
+  return toBuf(x);
+}
+
+// ------------------------------------------------------------ a heart, drawn as a filled outline centred on (cx, cy), s across
+function heart(g, cx, cy, s, col = RED, opacity = 1) {
+  const k = s / 100;
+  el(g, 'path', { d: `M${cx},${cy + 38 * k} C${cx - 60 * k},${cy - 2 * k} ${cx - 52 * k},${cy - 52 * k} ${cx - 24 * k},${cy - 46 * k} C${cx - 10 * k},${cy - 43 * k} ${cx - 3 * k},${cy - 34 * k} ${cx},${cy - 26 * k} C${cx + 3 * k},${cy - 34 * k} ${cx + 10 * k},${cy - 43 * k} ${cx + 24 * k},${cy - 46 * k} C${cx + 52 * k},${cy - 52 * k} ${cx + 60 * k},${cy - 2 * k} ${cx},${cy + 38 * k} Z`, fill: col, opacity });
+}
+// a watch seen from behind, or a ring, as a small icon
+function watchIcon(g, cx, cy, s = 1) {
+  el(g, 'rect', { x: cx - 26 * s, y: cy - 60 * s, width: 52 * s, height: 120 * s, rx: 14 * s, fill: '#cfd6df' });
+  el(g, 'rect', { x: cx - 40 * s, y: cy - 40 * s, width: 80 * s, height: 80 * s, rx: 20 * s, fill: '#3a4250' });
+  el(g, 'circle', { cx, cy, r: 9 * s, fill: GREEN_LED });
+  [-1, 1].forEach(d => el(g, 'rect', { x: cx + d * 22 * s - 6 * s, y: cy - 6 * s, width: 12 * s, height: 12 * s, fill: '#111' }));
+}
+
+// ------------------------------------------------------------ light in tissue: a cross-section T = { top, bot, x0, x1, led, pd, parts } where each part is a
+// band {shape: 'band', y0, y1}, a circle {shape: 'circle', x, y, r} or an ellipse {shape: 'ellipse', x, y, rx, ry}, with a fill, a name, p (the
+// chance a photon is absorbed on one 13-unit step inside it) and art (true for arterial blood, which swells with each beat by the factor `grow`).
+// Photons start at the LED and take random walks; a walk that comes back out under the photodiode is detected. A picture of the mechanism, not to scale.
+function partAt(T, x, y, grow = 1) {
+  for (let i = T.parts.length - 1; i >= 0; i--) { const q = T.parts[i], k = q.art ? grow : 1;
+    if (q.shape === 'band' ? y >= q.y0 && y < q.y1 : q.shape === 'circle' ? (x - q.x) ** 2 + (y - q.y) ** 2 < (q.r * k) ** 2 :
+      ((x - q.x) / (q.rx * k)) ** 2 + ((y - q.y) / (q.ry * k)) ** 2 < 1) return q; }
+  return null;
+}
+const absorbAt = (T, x, y, grow) => { const q = partAt(T, x, y, grow); return q ? q.p * (q.art && q.shape === 'band' ? grow : 1) : 0; };   // a band of capillaries holds more blood, too
+function walk(T, r) {
+  const gauss = () => { let s = 0; for (let i = 0; i < 6; i++) s += r(); return (s - 3) * 1.41; };
+  let x = T.led + (r() - 0.5) * 24, y = T.top + 1, a = Math.PI / 2 + (r() - 0.5) * 1.2; const pts = [[x, y]], u = [];
+  for (let k = 0; k < 260; k++) {
+    a += gauss() * 0.75; x += 13 * Math.cos(a); y += 13 * Math.sin(a);
+    if (y < T.top) { pts.push([x, T.top]); break; }
+    if (x < T.x0 || x > T.x1 || y > T.bot) break;
+    pts.push([x, y]); u.push(r());
+  }
+  const e = pts[pts.length - 1];
+  return { pts, u, hit: e[1] <= T.top && Math.abs(e[0] - T.pd) < 38 };
+}
+// a set of walks to animate: two in five come back to the photodiode (if nothing absorbs them), so that the returning light is visible
+function walks(T, seed = 11) {
+  const r = rng(seed), back = [], other = [];
+  for (let n = 0; n < 20000 && (back.length < 60 || other.length < 90); n++) { const w = walk(T, r);
+    if (w.hit && back.length < 60) back.push(w); else if (!w.hit && w.pts.length > 6 && other.length < 90 && r() < 0.5) other.push(w); }
+  const all = []; for (let i = 0; i < 150; i++) all.push(i % 5 < 2 ? back[i % back.length] : other[i % other.length]);
+  return all;
+}
+// where a walk ends: the step at which it is absorbed, or its last point
+function fate(T, w, grow = 1) {
+  for (let k = 1; k < w.pts.length - 1; k++) if (w.u[k - 1] < absorbAt(T, w.pts[k][0], w.pts[k][1], grow)) return { k, absorbed: true };
+  return { k: w.pts.length - 1, absorbed: false };
+}
+// the pulse this cross-section gives: the share of the returned light lost when the arteries swell by 30%. Each walk that comes back under
+// the photodiode counts with its chance of not being absorbed on the way, at both sizes (the same walks, so the difference is not noise)
+function pulseShare(T, n = 40000, seed = 5) {
+  const r = rng(seed); let d0 = 0, d1 = 0;
+  const survive = (w, k) => w.pts.slice(1, -1).reduce((m, [x, y]) => m * (1 - absorbAt(T, x, y, k)), 1);
+  for (let i = 0; i < n; i++) { const w = walk(T, r); if (!w.hit) continue; d0 += survive(w, 1); d1 += survive(w, 1.3); }
+  return { detected: d0 / n, share: d0 ? (d0 - d1) / d0 : 0 };
+}
+function drawTissue(g, T, grow = 1) {
+  T.parts.forEach(q => { const k = q.art ? grow : 1, a = { fill: q.fill, stroke: q.stroke || 'none', 'stroke-width': 3 };
+    if (q.shape === 'band') el(g, 'rect', Object.assign({ x: T.x0, y: q.y0, width: T.x1 - T.x0, height: q.y1 - q.y0 }, a, { stroke: 'none' }));
+    else if (q.shape === 'circle') el(g, 'circle', Object.assign({ cx: q.x, cy: q.y, r: q.r * k }, a));
+    else el(g, 'ellipse', Object.assign({ cx: q.x, cy: q.y, rx: q.rx * k, ry: q.ry * k }, a)); });
+  T.parts.forEach(q => { if (!q.name) return;
+    if (q.shape === 'band') el(g, 'text', Object.assign({ x: T.x0 + 12, y: (q.y0 + q.y1) / 2 + 8, 'font-size': 21, fill: '#7a5a48', 'font-weight': 700 }, halo, { 'stroke-width': 4 }), q.name);
+    else label(g, q.lx || q.x, q.ly || q.y + (q.r || q.ry) * (q.art ? grow : 1) + 30, q.name, Object.assign({ 'font-size': 21, 'font-weight': 700, fill: q.ink || '#5a3b2e' }, halo, { 'stroke-width': 4 })); });
+}
+function drawSensor(g, T, lit, ledName = 'LED (green)') {
+  el(g, 'rect', { x: T.led - 120, y: T.top - 72, width: T.pd - T.led + 240, height: 70, rx: 14, fill: '#3a4250' });
+  el(g, 'rect', { x: T.led - 26, y: T.top - 24, width: 52, height: 22, rx: 4, fill: GREEN_LED });
+  el(g, 'rect', { x: T.pd - 30, y: T.top - 28, width: 60, height: 26, rx: 3, fill: '#111', stroke: lit ? GREEN_LED : '#111', 'stroke-width': 4 });
+  label(g, T.led, T.top - 88, ledName, { 'font-size': 22, 'font-weight': 700, fill: GREEN_LED });
+  label(g, T.pd, T.top - 88, 'photodiode', { 'font-size': 22, 'font-weight': 700 });
+}
+// photons in flight at time s: one leaves the LED every 0.07 s and moves 30 steps a second; returns true while one is arriving
+function drawPhotons(g, T, W, s, growOf = () => 1) {
+  let arrived = false;
+  for (let j = Math.max(0, Math.floor((s - 9) / 0.07)); j * 0.07 <= s; j++) {
+    const w = W[j % W.length], t0 = j * 0.07, f = fate(T, w, growOf(t0)), pos = (s - t0) * 30;
+    if (pos > f.k + 6) continue;
+    const k = Math.min(f.k, Math.floor(pos)), tail = w.pts.slice(Math.max(0, k - 5), k + 1), fade = pos > f.k ? 1 - (pos - f.k) / 6 : 1;
+    if (tail.length > 1) el(g, 'path', { d: tail.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(''), fill: 'none', stroke: GREEN_LED, 'stroke-width': 2.5, opacity: 0.45 * fade });
+    const [x, y] = w.pts[k];
+    if (f.absorbed && pos >= f.k) el(g, 'circle', { cx: x, cy: y, r: 6, fill: '#222', opacity: 0.6 * fade });
+    else el(g, 'circle', { cx: x, cy: y, r: 6, fill: GREEN_LED, stroke: '#fff', 'stroke-width': 1.5, opacity: fade });
+    if (!f.absorbed && w.hit && pos >= f.k && pos < f.k + 3) arrived = true;
+  }
+  return arrived;
+}
+// capillary loops along a band, from x0 to x1 every `gap`
+function capillaries(g, x0, x1, y, gap = 34, h = 30) {
+  for (let x = x0; x < x1; x += gap) el(g, 'path', { d: `M${x},${y} q8,${-h} 16,0`, fill: 'none', stroke: '#c9473f', 'stroke-width': 2.5, opacity: 0.75 });
+}
+
+// ------------------------------------------------------------ a slider in the bar (made by build.py as s-<id>, with its readout v-<id>): starts at v0,
+// shows fmt(value), and redraws the finished step when it moves; val(id) reads it
+function dial(id, v0, fmt) {
+  const s = $('s-' + id), show = () => { $('v-' + id).textContent = fmt(+s.value); };
+  s.value = v0; show();
+  s.addEventListener('input', () => { clearInterval(timer); t = STEPS[step].T || 0; show(); draw(); });
+}
+const val = id => +$('s-' + id).value;
+
+// ------------------------------------------------------------ chapter 10, beyond heart rate: blood oxygen from two wavelengths (the pulse at red and at
+// infrared, each as AC/DC, scaled by how strongly blood at the chosen oxygen saturation absorbs that light; molar extinction coefficients of
+// hemoglobin with and without oxygen from Prahl's tabulation), and blood pressure from the delay of the pulse wave between two sensors
+// (a 0.6 m path, pulse wave speed on the dial).
+dial('sat', 97, v => `${v}%`);
+dial('pwv', 7, v => `${v.toFixed(1)} m/s`);
+const EPS = { red: { hbo2: 319.6, hb: 3226.6, nm: 660, col: '#d23b2f' }, ir: { hbo2: 1214, hb: 693.4, nm: 940, col: '#7d3c98' } };
+const eff = (w, S) => S * EPS[w].hbo2 + (1 - S) * EPS[w].hb;
+
+// ------------------------------------------------------------ 1: blood oxygen
+function oxygen(g, t) {
+  const S = val('sat') / 100, X0 = 90, BY = 520, BH = 360, sc = v => v / 3400 * BH;
+  el(g, 'text', { x: X0, y: 110, 'font-size': 23, 'font-weight': 700, fill: '#333' }, 'how strongly blood absorbs each light');
+  [['red', 'red, 660 nm'], ['ir', 'infrared, 940 nm']].forEach(([w, name], j) => {
+    const x = X0 + 20 + j * 290, bars = [['with oxygen', EPS[w].hbo2, '#e0574a'], ['without oxygen', EPS[w].hb, '#5a1f3a'], [`your blood (${val('sat')}%)`, eff(w, S), EPS[w].col]];
+    bars.forEach(([n, v, c], i) => { const bx = x + i * 80;
+      el(g, 'rect', { x: bx, y: BY - sc(v), width: 60, height: sc(v), fill: c, opacity: i === 2 ? 1 : 0.75, stroke: i === 2 ? '#222' : 'none', 'stroke-width': 2 }); });
+    label(g, x + 110, BY + 34, name, { 'font-size': 22, 'font-weight': 700, fill: EPS[w].col });
+  });
+  el(g, 'line', { x1: X0, x2: X0 + 600, y1: BY, y2: BY, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+  legend(g, X0 + 590, 130, [['#e0574a', 'blood with oxygen'], ['#5a1f3a', 'blood without oxygen'], ['#444', 'mix at this saturation']], { fs: 19 });
+  // the pulses at the two wavelengths, AC/DC in proportion to the absorption
+  const PX = 820, PW = 710, ts = [...Array(401)].map((_, i) => i / 400 * 4), ar = eff('red', S), ai = eff('ir', S), m = Math.max(ar, ai, 1);
+  [['red', ar, 140], ['ir', ai, 380]].forEach(([w, a, y]) => {
+    const f = frame(g, { x: PX, y, w: PW, h: 160, x0: 0, x1: 4, y0: -1.1, y1: 1.1, noyl: true, xt: y > 300 ? [0, 1, 2, 3, 4] : [], xf: v => v + ' s' });
+    el(g, 'text', { x: PX, y: y - 12, 'font-size': 22, 'font-weight': 700, fill: EPS[w].col }, `${w === 'red' ? 'red' : 'infrared'} PPG (AC/DC)`);
+    const r = a / m;
+    trace(g, i => ts[i], ts.map(s => r * (0.5 - pulse01(s * 72 / 60)) * 1.9), f.sx, f.sy, EPS[w].col, { w: 3.5, b: clamp01(t / 1.5) * 4 });
+  });
+  const R = ar / ai, k = el(g, 'g', { opacity: t >= 1.5 ? 1 : 0 });
+  el(k, 'text', { x: PX, y: 620, 'font-size': 24, style: MONO, fill: '#222' }, `R = (AC/DC)red / (AC/DC)infrared = ${R.toFixed(2)}`);
+  bottom(k, 'With less oxygen, red is absorbed more and infrared less, so R rises. Devices convert R to SpO2 by calibration.', 712, { 'font-size': 24 });
+}
+
+// ------------------------------------------------------------ 2: blood pressure from the pulse wave's travel time between two sensors
+const PATH = 0.6, SLOW = 8;   // metres between the sensors; the animation runs 8 times slower than real time
+function pressure(g) {
+  const v = val('pwv'), dt = PATH / v, s = clock() / SLOW, per = 60 / 72, ph = s % per;
+  // a vessel from the heart to the finger, with the pulse wave as a bulge moving along it
+  const VX0 = 250, VX1 = 1450, VY = 210, s1 = VX0 + 250, s2 = VX1 - 50, pxm = (s2 - s1) / PATH, xOf = tt => s1 + tt * v * pxm - 250 * 0;
+  heart(g, 150, VY, 110, RED);
+  let d = `M${VX0},${VY - 16}`; const dd = [];
+  for (let x = VX0; x <= VX1; x += 6) { const tt = (x - s1) / pxm / v, b = Math.exp(-(((ph - 0.08 - tt) / 0.012) ** 2)); dd.push([x, 16 + 14 * b]); }
+  el(g, 'path', { d: 'M' + dd.map(([x, r]) => `${x},${VY - r}`).join('L') + 'L' + dd.slice().reverse().map(([x, r]) => `${x},${VY + r}`).join('L') + 'Z', fill: '#c62f2f', opacity: 0.9 });
+  [[s1, 'sensor 1'], [s2, 'sensor 2']].forEach(([x, n], i) => { el(g, 'rect', { x: x - 22, y: VY - 70, width: 44, height: 26, rx: 4, fill: '#3a4250' });
+    label(g, x, VY - 82, n, { 'font-size': 22, 'font-weight': 700, fill: i ? PUR : DEEP }); });
+  span(g, s1, s2, VY + 58, `${PATH} m apart`, '#444');
+  label(g, 800, 120, `pulse wave at ${v.toFixed(1)} m/s, shown ${SLOW} times slower`, { 'font-size': 21, fill: '#555' });
+  // the PPG at each sensor
+  const f = frame(g, { x: 250, y: 360, w: 1200, h: 220, x0: 0, x1: 1.5, y0: -0.15, y1: 2.4, noyl: true, xt: [0, 0.5, 1, 1.5], xf: v => v + ' s' });
+  const ts = [...Array(601)].map((_, i) => i / 600 * 1.5);
+  trace(g, i => ts[i], ts.map(x => 1.25 + pulse01(x / per)), f.sx, f.sy, DEEP, { w: 3.5 });
+  trace(g, i => ts[i], ts.map(x => pulse01((x - dt) / per)), f.sx, f.sy, PUR, { w: 3.5 });
+  legend(g, 1450, 350, [[DEEP, 'PPG at sensor 1'], [PUR, 'PPG at sensor 2']], { fs: 20 });
+  const p1 = 0.2 * per, x1 = f.sx(p1), x2 = f.sx(p1 + dt);
+  el(g, 'line', { x1, x2: x1, y1: f.sy(2.25), y2: f.sy(0), stroke: '#888', 'stroke-width': 1.5, 'stroke-dasharray': '5 4' });
+  el(g, 'line', { x1: x2, x2, y1: f.sy(1.0), y2: f.sy(0), stroke: '#888', 'stroke-width': 1.5, 'stroke-dasharray': '5 4' });
+  el(g, 'path', { d: `M${x1},${f.sy(-0.08)} H${x2}`, stroke: '#222', 'stroke-width': 3 });
+  el(g, 'text', Object.assign({ x: x2 + 12, y: f.sy(-0.02), 'font-size': 23, 'font-weight': 700, fill: '#222' }, halo), `delay ${Math.round(dt * 1000)} ms`);
+  bottom(g, 'A faster pulse wave gives a shorter delay. Its speed correlates with systolic pressure.', 712);
+}
+
+STEPS = [
+  { title: 'How can two colors of light measure blood oxygen?', T: 1.5, draw: oxygen, ctl: ['c-sat'] },
+  looping({ title: 'How could PPG estimate blood pressure?', draw: pressure, ctl: ['c-pwv'] }),
+];
+withSound(STEPS);
+start();
+
+})();
+</script>
+</body>
+</html>

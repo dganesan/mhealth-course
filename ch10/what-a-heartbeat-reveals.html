@@ -1,0 +1,1027 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What Can a Heartbeat Reveal?</title>
+</head>
+<body>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #ffffff; --ink: #222222; --ink-2: #666666; --ink-3: #9a9a9a; --rule: #dcdcdc; --grid: #ececec; --ma: #2a78d6;
+    --sans: "Helvetica Neue", Helvetica, -apple-system, Arial, sans-serif;
+    --mono: Menlo, "SF Mono", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  #app { height: 100vh; padding: 10px 14px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; }
+  .head { padding: 4px 16px 0; }
+  h1 { margin: 0; font-size: clamp(24px, 2.4vw, 36px); font-weight: 700; letter-spacing: -0.01em; }
+  .main { user-select: none; -webkit-user-select: none; min-height: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 10px 16px; }
+  .main svg { width: 100%; height: 100%; display: block; }
+  svg text { font-family: var(--sans); }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 18px; border: 1px solid var(--rule); border-radius: 6px; background: #f6f7f9; }
+  button { font: inherit; font-size: 18px; color: var(--ink); background: #fff; border: 1px solid #9a9a9a; border-radius: 6px; padding: 9px 16px; cursor: pointer; }
+  button:hover { border-color: var(--ink); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--ma); color: #fff; border-color: var(--ma); font-weight: 700; min-width: 120px; }
+  .ctl { display: inline-flex; align-items: center; gap: 10px; margin-left: 10px; flex: 1; max-width: 640px; }
+  .ctl .lbl { font-family: var(--mono); font-size: 17px; color: var(--ink-2); white-space: nowrap; }
+  .ctl b { font-family: var(--mono); font-size: 18px; color: var(--ma); min-width: 3ch; }
+  input[type=range] { flex: 1; accent-color: var(--ma); height: 26px; }
+  .step { font-family: var(--mono); font-size: 17px; color: var(--ink-2); margin-left: auto; }
+  .hide { display: none !important; }
+</style>
+
+<div id="app">
+  <div class="head"><h1 id="title"></h1></div>
+  <div class="main"><svg id="fig" viewBox="0 0 1600 760"></svg></div>
+  <div class="bar">
+    <button id="prev" title="Previous step (←)">⏮ step</button>
+    <button id="next" title="Next step (→)">step ⏭</button>
+    <button id="play" class="primary" title="Play again (space)">▶ Play</button>
+
+    <span class="step" id="stepno"></span>
+  </div>
+</div>
+
+<script>
+(() => {
+// ------------------------------------------------------------ shared by the chapter 7 pages (built by tools/ch7-pages/build.py)
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const el = (parent, tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
+const BLUE = '#2a78d6', DEEP = '#1d5fae', TINT = '#e8f1fd', GREY = '#9a9a9a', OK = '#1baf7a', BAD = '#d6453d';
+const CLS = { W: { name: 'Walking', col: '#2a78d6' }, R: { name: 'Running', col: '#7a3fb0' } };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const ease = u => { u = clamp01(u); return u * u * (3 - 2 * u); };
+// a rounded box with centred lines of text; kind is 'data' (grey), 'model' (white, blue edge), 'agg' (blue tint) or 'out' (blue tint, bold)
+function box(g, cx, cy, w, h, lines, kind = 'model', o = {}) {
+  const st = { data: ['#f6f7f9', GREY, '#222', 400], model: ['#fff', BLUE, '#222', 400], agg: [TINT, BLUE, DEEP, 700], out: [TINT, BLUE, DEEP, 700] }[kind];
+  const b = el(g, 'g', { opacity: o.opacity == null ? 1 : o.opacity });
+  el(b, 'rect', { x: cx - w / 2, y: cy - h / 2, width: w, height: h, rx: 12, fill: o.fill || st[0], stroke: o.stroke || st[1], 'stroke-width': kind === 'out' ? 3 : 2 });
+  const fs = o.fs || 23, n = lines.length;
+  lines.forEach((s, i) => el(b, 'text', { x: cx, y: cy + (o.dy || 0) + (i - (n - 1) / 2) * fs * 1.2 + fs * 0.36, 'text-anchor': 'middle', 'font-size': fs, 'font-weight': o.weight || st[3], fill: o.color || st[2] }, s));
+  return b;
+}
+// an arrow from (x1,y1) to (x2,y2), drawn up to fraction u of its length
+function arrow(g, x1, y1, x2, y2, u = 1, o = {}) {
+  if (u <= 0) return;
+  const x = x1 + (x2 - x1) * u, y = y1 + (y2 - y1) * u, a = Math.atan2(y2 - y1, x2 - x1), col = o.col || '#7a8ea8', w = o.w || 2.5;
+  el(g, 'line', { x1, y1, x2: x - Math.cos(a) * 8, y2: y - Math.sin(a) * 8, stroke: col, 'stroke-width': w, 'stroke-dasharray': o.dash || 'none' });
+  el(g, 'path', { d: `M${x},${y} L${x - Math.cos(a - 0.4) * 15},${y - Math.sin(a - 0.4) * 15} L${x - Math.cos(a + 0.4) * 15},${y - Math.sin(a + 0.4) * 15} Z`, fill: col });
+}
+// the small tree drawn in the book's figures: a root, two inner nodes, four leaves
+function miniTree(g, cx, cy, s, col = BLUE, opacity = 1) {
+  const t = el(g, 'g', { opacity });
+  const P = { r: [0, -1], a: [-0.7, -0.3], b: [0.7, -0.3], l: [[-1, 0.4], [-0.4, 0.4], [0.4, 0.4], [1, 0.4]] }, X = p => cx + p[0] * s, Y = p => cy + p[1] * s;
+  [[P.r, P.a], [P.r, P.b], [P.a, P.l[0]], [P.a, P.l[1]], [P.b, P.l[2]], [P.b, P.l[3]]].forEach(([p, q]) => el(t, 'line', { x1: X(p), y1: Y(p), x2: X(q), y2: Y(q), stroke: col, 'stroke-width': Math.max(1.5, s / 18) }));
+  el(t, 'circle', { cx: X(P.r), cy: Y(P.r), r: s * 0.13, fill: col });
+  [P.a, P.b].forEach(p => el(t, 'circle', { cx: X(p), cy: Y(p), r: s * 0.1, fill: col }));
+  P.l.forEach(p => el(t, 'circle', { cx: X(p), cy: Y(p), r: s * 0.085, fill: col, 'fill-opacity': 0.75 }));
+  return t;
+}
+// a numbered chip for one training window, coloured by its activity
+function chip(g, x, y, id, c, o = {}) {
+  const s = o.s || 1, w = 40 * s, h = 32 * s;
+  const k = el(g, 'g', { opacity: o.opacity == null ? 1 : o.opacity });
+  el(k, 'rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, rx: 6 * s, fill: CLS[c].col, stroke: o.ring || 'none', 'stroke-width': o.ring ? 4 : 0 });
+  el(k, 'text', { x, y: y + 7 * s, 'text-anchor': 'middle', 'font-size': 20 * s, 'font-weight': 700, fill: '#fff' }, id);
+  return k;
+}
+// a seeded random generator, so a page shows the same draw every time it loads
+function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// ------------------------------------------------------------ steps: each has a title, draw(g, t) and T, the length of its animation in seconds
+// `ctl` lists the ids of the bar controls the step shows; Play runs the animation
+let step = 0, t = 0, timer = null, STEPS = [];
+const PACE = 2.5;   // animations play this many times slower than their step times, to match talking through them
+function draw() {
+  const S = STEPS[step], svg = $('fig'); svg.innerHTML = '';
+  $('title').textContent = S.title; $('stepno').textContent = `step ${step + 1} of ${STEPS.length}`;
+  $('prev').disabled = step === 0; $('next').disabled = step === STEPS.length - 1 && (!S.T || t >= S.T);
+  $('play').classList.toggle('hide', !S.T); $('play').textContent = S.playLabel || '▶ Play';
+  document.querySelectorAll('.ctl').forEach(c => c.classList.toggle('hide', !(S.ctl || []).includes(c.id)));
+  S.draw(el(svg, 'g', {}), t);
+}
+function play() {
+  const S = STEPS[step]; clearInterval(timer); t = 0; if (S.reset) S.reset();
+  if (!S.T) { draw(); return; }
+  const t0 = performance.now();
+  timer = setInterval(() => { t = Math.min(S.T, (performance.now() - t0) / 1000 / PACE); if (t >= S.T) clearInterval(timer); draw(); }, 30);
+  draw();
+}
+// a step opens at the start of its animation and waits for Play; Back shows it finished
+function go(s, back = false) {
+  clearInterval(timer); step = Math.max(0, Math.min(STEPS.length - 1, s)); history.replaceState(null, '', '#' + (step + 1));
+  if (STEPS[step].enter) STEPS[step].enter();
+  t = back ? STEPS[step].T || 0 : 0; draw();
+}
+function start() {
+  // stepping forward first shows the end of the current step's animation, then moves on
+  const fwd = () => { const S = STEPS[step]; if (S.T && t < S.T) { clearInterval(timer); t = S.T; draw(); } else go(step + 1); };
+  $('prev').onclick = () => go(step - 1, true); $('next').onclick = fwd; $('play').onclick = () => play();
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'ArrowRight') fwd(); else if (e.key === 'ArrowLeft') go(step - 1, true);
+    else if (e.key === ' ' && STEPS[step].T) { e.preventDefault(); play(); }
+  });
+  go((parseInt(location.hash.slice(1), 10) || 1) - 1);
+}
+
+// ------------------------------------------------------------ shared by the chapter 9 pages: playing sound from the figure, and drawing waveforms
+const SR = 16000;
+const label = (g, x, y, s, o = {}) => el(g, 'text', Object.assign({ x, y, 'text-anchor': 'middle', 'font-size': 24, fill: '#222' }, o), s);
+// ------------------------------------------------------------ sound: one thing plays at a time; the figure redraws while it plays
+let AC = null, NOW = null;
+const BUF = {};
+function audio() { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); return AC; }
+function toBuf(x) { const b = audio().createBuffer(1, x.length, SR); b.copyToChannel(x, 0); return b; }
+// a WAV file carried in the page as base64, decoded once
+async function wavBuf(k, b64) {
+  if (!BUF[k]) { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); BUF[k] = await audio().decodeAudioData(u.buffer); }
+  return BUF[k];
+}
+function stopSound() { if (NOW) { const s = NOW.src; NOW = null; try { s.stop(); } catch (e) {} } }
+function sound(id, buf) {
+  const again = NOW && NOW.id === id; stopSound();
+  if (again) { draw(); return; }
+  const a = audio(), s = a.createBufferSource(); s.buffer = buf; s.connect(a.destination); s.start();
+  NOW = { id, src: s, t0: a.currentTime, dur: buf.duration };
+  s.onended = () => { if (NOW && NOW.src === s) { HEARD[id] = 1; NOW = null; draw(); } };
+  const tick = () => { if (NOW && NOW.src === s) { draw(); requestAnimationFrame(tick); } }; tick();
+}
+// how far through `id` the sound is (0 to 1), or -1 when it is not playing
+const playing = id => NOW && NOW.id === id ? Math.min(1, (AC.currentTime - NOW.t0) / NOW.dur) : -1;
+// how much of each clip has been heard on this step, so listening to a clip draws it
+let HEARD = {};
+const heard = id => { const p = playing(id); if (p >= 0) HEARD[id] = Math.max(HEARD[id] || 0, p); return HEARD[id] || 0; };
+// a play button drawn in the figure; it turns into a stop button while its sound plays
+function btn(g, x, y, text, id, get, col = BLUE) {
+  const on = playing(id) >= 0, w = 56 + text.length * 12.5, k = el(g, 'g', { style: 'cursor:pointer' });
+  el(k, 'rect', { x, y: y - 27, width: w, height: 46, rx: 9, fill: col, opacity: on ? 0.75 : 1 });
+  el(k, 'text', { x: x + w / 2, y: y + 4, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, (on ? '■ ' : '▶ ') + text);
+  k.addEventListener('click', async e => { e.stopPropagation(); sound(id, await get()); });
+  return w;
+}
+
+// ------------------------------------------------------------ drawing helpers
+// a waveform drawn as its min/max envelope, from x0 to x0 + w, up to fraction u of its length
+function envelope(g, lo, hi, x0, y, w, h, col, u = 1) {
+  const n = Math.floor(lo.length * u); if (n < 2) return;
+  const sx = i => x0 + i / (lo.length - 1) * w;
+  el(g, 'path', { d: 'M' + hi.slice(0, n).map((v, i) => sx(i).toFixed(1) + ',' + (y - v * h).toFixed(1)).join('L') + 'L' +
+    lo.slice(0, n).map((v, i) => sx(i).toFixed(1) + ',' + (y - v * h).toFixed(1)).reverse().join('L') + 'Z', fill: col, opacity: 0.85 });
+}
+function minmax(x, bins) {
+  const lo = [], hi = [], k = x.length / bins;
+  for (let b = 0; b < bins; b++) { let a = 1, z = -1; for (let i = Math.floor(b * k); i < Math.floor((b + 1) * k); i++) { a = Math.min(a, x[i]); z = Math.max(z, x[i]); } lo.push(a); hi.push(z); }
+  return { lo, hi };
+}
+function playhead(g, id, x0, w, dur, y1, y2) {
+  const p = playing(id); if (p < 0) return;
+  const x = x0 + Math.min(1, p * NOW.dur / dur) * w;
+  el(g, 'line', { x1: x, x2: x, y1, y2, stroke: '#222', 'stroke-width': 3 });
+}
+// a time axis for a clip of `dur` seconds drawn across width w, with a tick every second (every 5 s for long clips)
+function timeAxis(g, x0, w, dur, y) {
+  el(g, 'line', { x1: x0, x2: x0 + w, y1: y, y2: y, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+  for (let s = 0; s <= dur + 1e-9; s += dur > 12 ? 5 : 1) { const x = x0 + s / dur * w;
+    el(g, 'line', { x1: x, x2: x, y1: y, y2: y + 8, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+    label(g, x, y + 32, `${s} s`, { 'font-size': 19, fill: '#555' }); }
+}
+// every step stops the sound and forgets what was heard when it opens
+function withSound(steps) { steps.forEach(S => { const e = S.enter; S.enter = () => { stopSound(); HEARD = {}; if (e) e(); }; }); }
+
+// the spectrogram as an image: one column per window, low frequencies at the bottom, in the book's colour map (magma)
+const MAGMA = [[0, [0, 0, 4]], [0.25, [59, 15, 112]], [0.5, [140, 41, 129]], [0.75, [222, 73, 104]], [0.9, [254, 159, 109]], [1, [252, 253, 191]]];
+function magma(v) {
+  for (let i = 1; i < MAGMA.length; i++) if (v <= MAGMA[i][0]) {
+    const [a, ca] = MAGMA[i - 1], [b, cb] = MAGMA[i], u = (v - a) / (b - a);
+    return ca.map((c, j) => Math.round(c + (cb[j] - c) * u));
+  }
+  return MAGMA[MAGMA.length - 1][1];
+}
+function specURL(S) {
+  const s = atob(S.data), cv = document.createElement('canvas'); cv.width = S.cols; cv.height = S.bins;
+  const cx = cv.getContext('2d'), im = cx.createImageData(S.cols, S.bins);
+  for (let c = 0; c < S.cols; c++) for (let b = 0; b < S.bins; b++) {
+    const [r, g, bl] = magma(s.charCodeAt(c * S.bins + b) / 255), o = ((S.bins - 1 - b) * S.cols + c) * 4;
+    im.data[o] = r; im.data[o + 1] = g; im.data[o + 2] = bl; im.data[o + 3] = 255;
+  }
+  cx.putImageData(im, 0, 0); return cv.toDataURL();
+}
+
+// ------------------------------------------------------------ the activity-recognition pipeline, applied to a recording
+// the IMU pipeline, applied to a recording: `sig` is the recording's envelope, `out` the two answers the classifier chooses between
+function pipeline(g, t, sig, what, out, last, notes = [], col = DEEP) {
+  const W = 260, H = 220, Y = 120, xs = [40, 400, 760, 1120], u = i => clamp01((t - 0.6 * i) / 0.5), ANG = '#d6453d';
+  const names = [what, 'cut into 20 to 40 ms windows', 'extract features', 'train a classifier'], n = sig.lo.length;
+  const top = Math.max(...sig.hi, ...sig.lo.map(v => -v)), sh = 85 / top;   // each recording fills its box, whatever its level
+  xs.forEach((x, i) => {
+    const k = el(g, 'g', { opacity: u(i) });
+    el(k, 'rect', { x, y: Y, width: W, height: H, rx: 12, fill: '#f6f8fb', stroke: i === 2 ? ANG : '#d4dbe5', 'stroke-width': i === 2 ? 3 : 2 });
+    if (i === 0) envelope(k, sig.lo, sig.hi, x + 15, Y + H / 2, W - 30, sh, col);
+    if (i === 1) { const a = Math.floor(n * 0.30), b = Math.floor(n * 0.42);
+      for (let w = 0; w < 4; w++) el(k, 'rect', { x: x + 15 + w * (W - 30) / 4, y: Y + 18, width: (W - 30) / 4, height: H - 36, fill: w % 2 ? '#e3ecf8' : '#fff' });
+      const zt = Math.max(...sig.hi.slice(a, b), ...sig.lo.slice(a, b).map(v => -v));
+      envelope(k, sig.lo.slice(a, b), sig.hi.slice(a, b), x + 15, Y + H / 2, W - 30, 85 / zt, col);
+      for (let w = 1; w < 4; w++) el(k, 'line', { x1: x + 15 + w * (W - 30) / 4, x2: x + 15 + w * (W - 30) / 4, y1: Y + 12, y2: Y + H - 12, stroke: '#666', 'stroke-width': 2, 'stroke-dasharray': '6 4' }); }
+    if (i === 2) label(k, x + W / 2, Y + H / 2 + 30, '?', { 'font-size': 96, 'font-weight': 700, fill: ANG });
+    if (i === 3) miniTree(k, x + W / 2, Y + H / 2 + 10, 72, BLUE);
+    label(k, x + W / 2, Y + H + 44, names[i], { 'font-size': 23, 'font-weight': 700, fill: i === 2 ? ANG : '#222' });
+    if (i) arrow(g, xs[i - 1] + W + 12, Y + H / 2, x - 12, Y + H / 2, u(i));
+  });
+  arrow(g, xs[3] + W + 12, Y + H / 2, xs[3] + W + 70, Y + H / 2, u(4));
+  const o = el(g, 'g', { opacity: u(4) });
+  out.forEach((s, j) => el(o, 'text', { x: xs[3] + W + 82, y: Y + H / 2 - 6 + j * 32, 'font-size': 22, 'font-weight': 700, fill: '#444' }, s));
+  const b = el(g, 'g', { opacity: clamp01((t - 3.2) / 0.5) });
+  [[xs[0], xs[1] + W, 'as for the IMU'], [xs[3], xs[3] + W, 'as for the IMU']].forEach(([a, z, s]) => {
+    el(b, 'path', { d: `M${a},430 v18 H${z} v-18`, fill: 'none', stroke: BLUE, 'stroke-width': 3 });
+    label(b, (a + z) / 2, 486, s, { 'font-size': 23, 'font-weight': 700, fill: BLUE }); });
+  el(b, 'path', { d: `M${xs[2]},430 v18 H${xs[2] + W} v-18`, fill: 'none', stroke: ANG, 'stroke-width': 3 });
+  label(b, xs[2] + W / 2, 486, 'new for audio', { 'font-size': 23, 'font-weight': 700, fill: ANG });
+  notes.forEach((s, j) => label(b, xs[2] + W / 2, 524 + j * 30, s, { 'font-size': 20, fill: j ? '#333' : '#555', 'font-style': j ? 'normal' : 'italic' }));
+  const q = el(g, 'g', { opacity: clamp01((t - 3.9) / 0.5) });
+  label(q, 800, 660, last, { 'font-size': 30, 'font-weight': 700 });
+}
+
+// ------------------------------------------------------------ rows of clips and pitch plots, for pages whose data D maps a key to a clip
+// ({label, dur, hop, lo, hi, db, f0, wav or mp3}); X0 and WW are the page's time axis, colOf(key) its colour for a clip
+// rows of clips, each a waveform on a shared time scale with a listen button
+// `fit` scales each clip to fill its row; without it, clips keep their recorded levels (so a quiet mood looks quiet)
+function rows(g, keys, y0, gap, h, dur, fit = false) {
+  dur = dur || Math.max(...keys.map(k => D[k].dur));
+  keys.forEach((k, r) => {
+    const y = y0 + r * gap, w = D[k].dur / dur * WW, col = colOf(k);
+    el(g, 'text', { x: 40, y: y - 12, 'font-size': 25, 'font-weight': 700, fill: col }, D[k].label);
+    btn(g, 40, y + 28, 'listen', k, () => wavBuf(k, D[k].wav || D[k].mp3), col);
+    el(g, 'line', { x1: X0, x2: X0 + WW, y1: y, y2: y, stroke: '#e3e3e3', 'stroke-width': 1.5 });
+    const pk = fit ? Math.max(...D[k].hi, ...D[k].lo.map(v => -v)) : 1;
+    envelope(g, D[k].lo, D[k].hi, X0, y, w, h / pk, col);
+    playhead(g, k, X0, w, D[k].dur, y - h - 5, y + h + 5);
+  });
+  timeAxis(g, X0, WW, dur, y0 + (keys.length - 1) * gap + h + 25);
+}
+// pitch contours of several clips on one plot, x from x0 to x0 + w, between y0 and y1; `rel` plots each relative to its own median
+function pitchPlot(g, keys, x0, w, y0, y1, lo, hi, ticks, unit, rel = false, dur) {
+  dur = dur || Math.max(...keys.map(k => D[k].dur));
+  const sy = v => y1 - (v - lo) / (hi - lo) * (y1 - y0);
+  ticks.forEach(v => { el(g, 'line', { x1: x0, x2: x0 + w, y1: sy(v), y2: sy(v), stroke: '#ececec', 'stroke-width': 1.5 });
+    el(g, 'text', { x: x0 - 12, y: sy(v) + 7, 'text-anchor': 'end', 'font-size': 19, style: 'font-family: var(--mono)', fill: '#666' }, (rel && v > 0 ? '+' : '') + v); });
+  el(g, 'text', { x: x0 - 75, y: (y0 + y1) / 2, 'text-anchor': 'middle', 'font-size': 21, fill: '#444', transform: `rotate(-90 ${x0 - 75} ${(y0 + y1) / 2})` }, unit);
+  keys.forEach(k => {
+    const C = D[k], v = C.f0.filter(x => x).sort((a, b) => a - b), med = v[Math.floor(v.length / 2)], col = colOf(k);
+    C.f0.forEach((f, i) => { if (!f) return; const val = rel ? 100 * (f - med) / med : f; if (val < lo || val > hi) return;
+      el(g, 'circle', { cx: x0 + i * C.hop / dur * w, cy: sy(val), r: 4, fill: col }); });
+  });
+}
+function pick(g, x, y, text, on, col, fn) {
+  const w = 30 + text.length * 13, k = el(g, 'g', { style: 'cursor:pointer' });
+  el(k, 'rect', { x, y: y - 26, width: w, height: 44, rx: 8, fill: on ? col : '#fff', stroke: col, 'stroke-width': 2.5 });
+  el(k, 'text', { x: x + w / 2, y: y + 4, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: on ? '#fff' : col }, text);
+  k.addEventListener('click', e => { e.stopPropagation(); fn(); });
+  return w + 12;
+}
+
+
+// Butterworth IIR design + filtering, mirroring scipy.signal.butter / lfilter / filtfilt.
+// Design path: analog Butterworth prototype (zpk) -> lp2lp / lp2hp / lp2bp / lp2bs -> bilinear -> SOS.
+// Usage:
+//   const sos = butter(4, 100, 1000, 'lowpass');            // cutoff Hz, fs Hz
+//   const sos = butter(4, [58, 62], 1000, 'bandstop');
+//   const y = sosfilt(sos, x);                              // causal (lfilter)
+//   const y = sosfiltfilt(sos, x);                          // zero-phase (filtfilt)
+//   const mag = sosFreqz(sos, fHz, fs);                     // |H| at one frequency
+(function (global) {
+  // ---- minimal complex arithmetic
+  const C = (re, im = 0) => ({ re, im });
+  const cadd = (a, b) => C(a.re + b.re, a.im + b.im);
+  const csub = (a, b) => C(a.re - b.re, a.im - b.im);
+  const cmul = (a, b) => C(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
+  const cdiv = (a, b) => { const d = b.re * b.re + b.im * b.im; return C((a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d); };
+  const csqrt = a => { const r = Math.hypot(a.re, a.im); const re = Math.sqrt(Math.max(0, (r + a.re) / 2)); const im = Math.sign(a.im || 1) * Math.sqrt(Math.max(0, (r - a.re) / 2)); return C(re, im); };
+  const cscale = (a, s) => C(a.re * s, a.im * s);
+
+  function buttap(N) { // analog prototype poles, unit cutoff
+    const p = [];
+    for (let k = 1; k <= N; k++) { const th = Math.PI * (2 * k - 1) / (2 * N); p.push(C(-Math.sin(th), Math.cos(th))); }
+    return { z: [], p, k: 1 };
+  }
+  function lp2lp(zpk, wo) { return { z: zpk.z.map(v => cscale(v, wo)), p: zpk.p.map(v => cscale(v, wo)), k: zpk.k * Math.pow(wo, zpk.p.length - zpk.z.length) }; }
+  function lp2hp(zpk, wo) {
+    const z = zpk.z.map(v => cdiv(C(wo), v)), p = zpk.p.map(v => cdiv(C(wo), v));
+    const deg = zpk.p.length - zpk.z.length;
+    for (let i = 0; i < deg; i++) z.push(C(0));
+    let num = C(1), den = C(1);
+    zpk.z.forEach(v => { num = cmul(num, cscale(v, -1)); });
+    zpk.p.forEach(v => { den = cmul(den, cscale(v, -1)); });
+    const kk = cdiv(num, den);
+    return { z, p, k: zpk.k * kk.re };
+  }
+  function lp2bp(zpk, wo, bw) {
+    const deg = zpk.p.length - zpk.z.length;
+    const tr = v => { const s = cscale(v, bw / 2); const r = csqrt(csub(cmul(s, s), C(wo * wo))); return [cadd(s, r), csub(s, r)]; };
+    const z = [], p = [];
+    zpk.z.forEach(v => z.push(...tr(v)));
+    zpk.p.forEach(v => p.push(...tr(v)));
+    for (let i = 0; i < deg; i++) z.push(C(0));
+    return { z, p, k: zpk.k * Math.pow(bw, deg) };
+  }
+  function lp2bs(zpk, wo, bw) {
+    const deg = zpk.p.length - zpk.z.length;
+    const tr = v => { const s = cdiv(C(bw / 2), v); const r = csqrt(csub(cmul(s, s), C(wo * wo))); return [cadd(s, r), csub(s, r)]; };
+    const z = [], p = [];
+    zpk.z.forEach(v => z.push(...tr(v)));
+    zpk.p.forEach(v => p.push(...tr(v)));
+    for (let i = 0; i < deg; i++) { z.push(C(0, wo)); z.push(C(0, -wo)); }
+    let num = C(1), den = C(1);
+    zpk.z.forEach(v => { num = cmul(num, cscale(v, -1)); });
+    zpk.p.forEach(v => { den = cmul(den, cscale(v, -1)); });
+    const kk = cdiv(num, den);
+    return { z, p, k: zpk.k * kk.re };
+  }
+  function bilinear(zpk, fs) {
+    const fs2 = 2 * fs;
+    const deg = zpk.p.length - zpk.z.length;
+    const tr = v => cdiv(cadd(C(fs2), v), csub(C(fs2), v));
+    const z = zpk.z.map(tr), p = zpk.p.map(tr);
+    for (let i = 0; i < deg; i++) z.push(C(-1));
+    let num = C(1), den = C(1);
+    zpk.z.forEach(v => { num = cmul(num, csub(C(fs2), v)); });
+    zpk.p.forEach(v => { den = cmul(den, csub(C(fs2), v)); });
+    const kk = cdiv(num, den);
+    return { z, p, k: zpk.k * kk.re };
+  }
+  // pair conjugates -> second-order sections [b0,b1,b2,a0,a1,a2]
+  function zpk2sos(zpk) {
+    const pairUp = arr => {
+      const rest = arr.slice(); const pairs = [];
+      while (rest.length) {
+        const a = rest.shift();
+        if (Math.abs(a.im) < 1e-9) { // real: pair with the nearest real
+          let j = rest.findIndex(v => Math.abs(v.im) < 1e-9);
+          if (j >= 0) { pairs.push([a, rest.splice(j, 1)[0]]); } else pairs.push([a]);
+        } else {
+          let j = rest.findIndex(v => Math.abs(v.re - a.re) < 1e-7 && Math.abs(v.im + a.im) < 1e-7);
+          if (j >= 0) { pairs.push([a, rest.splice(j, 1)[0]]); } else pairs.push([a, C(a.re, -a.im)]);
+        }
+      }
+      return pairs;
+    };
+    const poly = pr => { // (x - r1)(x - r2) -> real coefficients [1, c1, c2]
+      if (pr.length === 1) return [1, -pr[0].re, 0];
+      const s = cadd(pr[0], pr[1]), m = cmul(pr[0], pr[1]);
+      return [1, -s.re, m.re];
+    };
+    // sort poles by closeness to the unit circle so each section pairs zeros nearby (stability of cascade)
+    const P = zpk.p.slice().sort((a, b) => Math.hypot(b.re, b.im) - Math.hypot(a.re, a.im));
+    const Z = zpk.z.slice();
+    const pp = pairUp(P);
+    const sos = [];
+    pp.forEach((pair, idx) => {
+      // choose the zero(s) nearest this pole pair
+      const zs = [];
+      for (let n = 0; n < pair.length && Z.length; n++) {
+        let best = 0, bd = Infinity;
+        Z.forEach((v, j) => { const d = Math.hypot(v.re - pair[0].re, Math.abs(v.im) - Math.abs(pair[0].im)); if (d < bd) { bd = d; best = j; } });
+        const zz = Z.splice(best, 1)[0];
+        zs.push(zz);
+        if (Math.abs(zz.im) > 1e-9) { // also remove its conjugate
+          const cj = Z.findIndex(v => Math.abs(v.re - zz.re) < 1e-7 && Math.abs(v.im + zz.im) < 1e-7);
+          if (cj >= 0) { zs.push(Z.splice(cj, 1)[0]); n++; }
+        }
+      }
+      const b = zs.length ? poly(zs) : [1, 0, 0];
+      const a = poly(pair);
+      const g = idx === 0 ? zpk.k : 1;
+      sos.push([b[0] * g, b[1] * g, b[2] * g, a[0], a[1], a[2]]);
+    });
+    return sos;
+  }
+
+  function butter(N, cutoffHz, fs, btype = 'lowpass') {
+    const warp = f => 2 * fs * Math.tan(Math.PI * f / fs);
+    let zpk = buttap(N);
+    if (btype === 'lowpass') zpk = lp2lp(zpk, warp(cutoffHz));
+    else if (btype === 'highpass') zpk = lp2hp(zpk, warp(cutoffHz));
+    else {
+      const w1 = warp(cutoffHz[0]), w2 = warp(cutoffHz[1]);
+      const bw = w2 - w1, wo = Math.sqrt(w1 * w2);
+      zpk = btype === 'bandpass' ? lp2bp(zpk, wo, bw) : lp2bs(zpk, wo, bw);
+    }
+    return zpk2sos(bilinear(zpk, fs));
+  }
+
+  function sosfilt(sos, x, zi) { // direct form II transposed, per section
+    let y = Float64Array.from(x);
+    const st = zi || sos.map(() => [0, 0]);
+    sos.forEach(([b0, b1, b2, a0, a1, a2], s) => {
+      const z = st[s]; const out = new Float64Array(y.length);
+      for (let n = 0; n < y.length; n++) {
+        const xn = y[n];
+        const yn = b0 * xn + z[0];
+        z[0] = b1 * xn - a1 * yn + z[1];
+        z[1] = b2 * xn - a2 * yn;
+        out[n] = yn;
+      }
+      y = out;
+    });
+    return y;
+  }
+  // steady-state initial conditions for a step of amplitude 1 (like scipy sosfilt_zi)
+  function sosfiltZi(sos) {
+    let scale = 1;
+    return sos.map(([b0, b1, b2, a0, a1, a2]) => {
+      // solve for zi such that output is constant for constant input (scale)
+      const g = (b0 + b1 + b2) / (1 + a1 + a2); // dc gain of this section
+      const z0 = scale * ((b1 - a1 * b0) + (b2 - a2 * b0)) / (1 + a1 + a2) * 1; // approx via steady state
+      // exact: z1 = scale*(b2 - a2*b0)... use the standard linear solve
+      // Steady state: y = g*scale; z0 = y - b0*scale; z1 = z0 - (b1*scale - a1*y)
+      const y = g * scale;
+      const zz0 = y - b0 * scale;
+      const zz1 = zz0 - (b1 * scale - a1 * y);
+      scale = y;
+      return [zz0, zz1];
+    });
+  }
+  function sosfiltfilt(sos, x) {
+    const n = x.length;
+    const pad = Math.min(n - 1, 3 * 3 * sos.length); // ~ 3 * (order) samples (scipy: 3*max(len(a),len(b)))
+    // odd extension
+    const ext = new Float64Array(n + 2 * pad);
+    for (let i = 0; i < pad; i++) ext[i] = 2 * x[0] - x[pad - i];
+    for (let i = 0; i < n; i++) ext[pad + i] = x[i];
+    for (let i = 0; i < pad; i++) ext[pad + n + i] = 2 * x[n - 1] - x[n - 2 - i];
+    const zi = sosfiltZi(sos);
+    let y = sosfilt(sos, ext, zi.map(z => [z[0] * ext[0], z[1] * ext[0]]));
+    y.reverse();
+    y = sosfilt(sos, y, zi.map(z => [z[0] * y[0], z[1] * y[0]]));
+    y.reverse();
+    return y.slice(pad, pad + n);
+  }
+  function sosFreqz(sos, fHz, fs) { // magnitude response at a frequency (Hz)
+    const w = 2 * Math.PI * fHz / fs;
+    const e1 = C(Math.cos(-w), Math.sin(-w)), e2 = C(Math.cos(-2 * w), Math.sin(-2 * w));
+    let H = C(1);
+    sos.forEach(([b0, b1, b2, a0, a1, a2]) => {
+      const num = cadd(C(b0), cadd(cscale(e1, b1), cscale(e2, b2)));
+      const den = cadd(C(a0), cadd(cscale(e1, a1), cscale(e2, a2)));
+      H = cmul(H, cdiv(num, den));
+    });
+    return Math.hypot(H.re, H.im);
+  }
+  function sosPhase(sos, fHz, fs) {
+    const w = 2 * Math.PI * fHz / fs;
+    const e1 = C(Math.cos(-w), Math.sin(-w)), e2 = C(Math.cos(-2 * w), Math.sin(-2 * w));
+    let H = C(1);
+    sos.forEach(([b0, b1, b2, a0, a1, a2]) => {
+      const num = cadd(C(b0), cadd(cscale(e1, b1), cscale(e2, b2)));
+      const den = cadd(C(a0), cadd(cscale(e1, a1), cscale(e2, a2)));
+      H = cmul(H, cdiv(num, den));
+    });
+    return Math.atan2(H.im, H.re);
+  }
+
+  // ---- real FFT magnitude (radix-2, zero-padded), returns {f, mag} one-sided, mag scaled 2/N
+  function rfftMag(x, fs) {
+    let N = 1; while (N < x.length) N <<= 1;
+    const re = new Float64Array(N), im = new Float64Array(N);
+    for (let i = 0; i < x.length; i++) re[i] = x[i];
+    for (let i = 1, j = 0; i < N; i++) { // bit reversal
+      let bit = N >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+    }
+    for (let len = 2; len <= N; len <<= 1) {
+      const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < N; i += len) {
+        let cr = 1, ci = 0;
+        for (let j = 0; j < len / 2; j++) {
+          const ur = re[i + j], ui = im[i + j];
+          const vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
+          const vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
+          re[i + j] = ur + vr; im[i + j] = ui + vi;
+          re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+        }
+      }
+    }
+    const half = N / 2 + 1, f = new Float64Array(half), mag = new Float64Array(half);
+    for (let k = 0; k < half; k++) { f[k] = k * fs / N; mag[k] = 2 * Math.hypot(re[k], im[k]) / x.length; }
+    return { f, mag };
+  }
+
+  const api = { butter, sosfilt, sosfiltfilt, sosFreqz, sosPhase, rfftMag };
+  if (typeof module !== 'undefined') module.exports = api;
+  global.Butter = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// ------------------------------------------------------------ shared by the chapter 10 pages (after tools/ch7-pages/common.js, tools/ch9-pages/audio.js
+// for the listen buttons, and butter.js for the filters)
+const RED = '#d6453d', PUR = '#7a3fb0', GRN = '#1baf7a', GREEN_LED = '#2fa84f', ORG = '#e8a21a', INK = '#222';
+const MONO = 'font-family: var(--mono)';
+const { butter, sosfiltfilt } = window.Butter;
+const bandpass = (x, fs, lo = 0.5, hi = 4, N = 2) => Array.from(sosfiltfilt(butter(N, [lo, hi], fs, 'bandpass'), x));
+const highpass = (x, fs, f, N = 2) => Array.from(sosfiltfilt(butter(N, f, fs, 'highpass'), x));
+const lowpass = (x, fs, f, N = 2) => Array.from(sosfiltfilt(butter(N, f, fs, 'lowpass'), x));
+const mean = v => v.reduce((a, b) => a + b, 0) / v.length;
+const std = v => { const m = mean(v); return Math.sqrt(mean(v.map(x => (x - m) * (x - m)))); };
+const median = v => { const s = v.slice().sort((a, b) => a - b), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+const rmssd = ibi => Math.sqrt(mean(ibi.slice(1).map((v, i) => (v - ibi[i]) ** 2)));
+
+// ------------------------------------------------------------ scipy.signal.find_peaks with distance and prominence, in scipy's order:
+// local maxima (the middle of a flat top), then distance (taller peaks first), then prominence
+function findPeaks(x, distance = 1, prominence = 0) {
+  let pk = [];
+  for (let i = 1; i < x.length - 1;) {
+    if (x[i - 1] < x[i]) { let j = i; while (j + 1 < x.length - 1 && x[j + 1] === x[i]) j++;
+      if (x[j + 1] < x[i]) { pk.push((i + j) >> 1); i = j + 1; continue; } i = j; }
+    i++;
+  }
+  if (distance > 1) {
+    const keep = pk.map(() => true), order = pk.map((_, i) => i).sort((a, b) => x[pk[b]] - x[pk[a]]);
+    order.forEach(i => { if (!keep[i]) return;
+      for (let k = i - 1; k >= 0 && pk[i] - pk[k] < distance; k--) keep[k] = false;
+      for (let k = i + 1; k < pk.length && pk[k] - pk[i] < distance; k++) keep[k] = false; });
+    pk = pk.filter((_, i) => keep[i]);
+  }
+  return pk.filter(p => prom(x, p) >= prominence);
+}
+function prom(x, p) {
+  let lm = x[p], rm = x[p];
+  for (let i = p - 1; i >= 0 && x[i] <= x[p]; i--) lm = Math.min(lm, x[i]);
+  for (let i = p + 1; i < x.length && x[i] <= x[p]; i++) rm = Math.min(rm, x[i]);
+  return x[p] - Math.max(lm, rm);
+}
+
+// ------------------------------------------------------------ axes and traces. frame() draws a grid, ticks and axis titles in the box (x, y, w, h)
+// for the data ranges [x0, x1] and [y0, y1], and returns the two scales
+function frame(g, o) {
+  const sx = v => o.x + (v - o.x0) / (o.x1 - o.x0) * o.w, sy = v => o.y + o.h - (v - o.y0) / (o.y1 - o.y0) * o.h;
+  const xf = o.xf || (v => v), yf = o.yf || (v => v);
+  (o.yt || []).forEach(v => { el(g, 'line', { x1: o.x, x2: o.x + o.w, y1: sy(v), y2: sy(v), stroke: '#ececec', 'stroke-width': 1.5 });
+    if (!o.noyl) el(g, 'text', { x: o.x - 12, y: sy(v) + 7, 'text-anchor': 'end', 'font-size': 19, style: MONO, fill: '#666' }, yf(v)); });
+  (o.xt || []).forEach(v => { if (o.xgrid) el(g, 'line', { x1: sx(v), x2: sx(v), y1: o.y, y2: o.y + o.h, stroke: '#ececec', 'stroke-width': 1.5 });
+    el(g, 'line', { x1: sx(v), x2: sx(v), y1: o.y + o.h, y2: o.y + o.h + 7, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+    el(g, 'text', { x: sx(v), y: o.y + o.h + 30, 'text-anchor': 'middle', 'font-size': 19, style: MONO, fill: '#666' }, xf(v)); });
+  el(g, 'line', { x1: o.x, x2: o.x + o.w, y1: o.y + o.h, y2: o.y + o.h, stroke: '#9a9a9a', 'stroke-width': 1.5 });
+  if (o.xl) el(g, 'text', { x: o.x + o.w / 2, y: o.y + o.h + 62, 'text-anchor': 'middle', 'font-size': 21, fill: '#444' }, o.xl);
+  if (o.yl) { const yx = o.x - (o.ylx || 70), ym = o.y + o.h / 2;
+    el(g, 'text', { x: yx, y: ym, 'text-anchor': 'middle', 'font-size': 21, fill: '#444', transform: `rotate(-90 ${yx} ${ym})` }, o.yl); }
+  return { sx, sy };
+}
+// a trace through (t[i], v[i]) for the samples with t in [a, b], thinned to about two points per pixel
+function trace(g, t, v, sx, sy, col, o = {}) {
+  const a = o.a == null ? -Infinity : o.a, b = o.b == null ? Infinity : o.b, idx = [];
+  for (let i = 0; i < v.length; i++) if (t(i) >= a && t(i) <= b && v[i] != null) idx.push(i);
+  if (idx.length < 2) return;
+  const px = Math.abs(sx(t(idx[idx.length - 1])) - sx(t(idx[0]))), k = Math.max(1, Math.floor(idx.length / (px * 2)));
+  let d = ''; for (let j = 0; j < idx.length; j += k) { const i = idx[j]; d += (j ? 'L' : 'M') + sx(t(i)).toFixed(1) + ',' + sy(v[i]).toFixed(1); }
+  el(g, 'path', { d, fill: 'none', stroke: col, 'stroke-width': o.w || 3, 'stroke-linejoin': 'round', 'stroke-dasharray': o.dash || 'none', opacity: o.opacity == null ? 1 : o.opacity });
+}
+// a legend in the top right corner of a panel whose right edge is at x: [[colour, text, dashed?], ...]
+function legend(g, x, y, items, o = {}) {
+  const w = 70 + Math.max(...items.map(i => i[1].length)) * 12.6, h = 16 + items.length * 34;
+  el(g, 'rect', { x: x - w, y, width: w, height: h, rx: 8, fill: '#fff', 'fill-opacity': 0.9, stroke: '#d9d9d9', 'stroke-width': 1.5 });
+  items.forEach(([c, s, dash, dot], i) => { const yy = y + 25 + i * 34;
+    if (dot) el(g, 'circle', { cx: x - w + 30, cy: yy, r: 8, fill: c, stroke: '#fff', 'stroke-width': 2 });
+    else el(g, 'line', { x1: x - w + 14, x2: x - w + 46, y1: yy, y2: yy, stroke: c, 'stroke-width': 4, 'stroke-dasharray': dash ? '9 5' : 'none' });
+    el(g, 'text', { x: x - w + 58, y: yy + 8, 'font-size': o.fs || 22, fill: INK }, s); });
+}
+const halo = { 'paint-order': 'stroke', stroke: '#fff', 'stroke-width': 6, 'stroke-linejoin': 'round' };
+const bottom = (g, s, y = 700, o = {}) => label(g, 800, y, s, Object.assign({ 'font-size': 26, 'font-weight': 700 }, o));
+// a bracket under or over a span, with a label
+function span(g, x1, x2, y, s, col = INK, up = false) {
+  const d = up ? -10 : 10;
+  el(g, 'path', { d: `M${x1},${y - d} V${y} H${x2} V${y - d}`, fill: 'none', stroke: col, 'stroke-width': 2.5 });
+  label(g, (x1 + x2) / 2, y + (up ? -16 : 30), s, Object.assign({ 'font-size': 21, 'font-weight': 700, fill: col }, halo));
+}
+
+// ------------------------------------------------------------ a step that redraws continuously while it is open (a beating vessel, photons)
+let CLOCK0 = performance.now();
+const clock = () => (performance.now() - CLOCK0) / 1000;
+function looping(S) {
+  const e = S.enter;
+  S.enter = () => { if (e) e(); CLOCK0 = performance.now(); const me = S;
+    const tick = () => { if (STEPS[step] !== me) return; draw(); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick); };
+  return S;
+}
+
+// ------------------------------------------------------------ one heartbeat's pulse (a systolic wave and a smaller reflected wave), phase 0 to 1
+const pulseAt = p => { p = ((p % 1) + 1) % 1; return Math.exp(-(((p - 0.2) / 0.08) ** 2)) + 0.42 * Math.exp(-(((p - 0.47) / 0.11) ** 2)); };
+const PULSE_MAX = (() => { let m = 0; for (let p = 0; p < 1; p += 0.001) m = Math.max(m, pulseAt(p)); return m; })();
+const pulse01 = p => pulseAt(p) / PULSE_MAX;
+
+// ------------------------------------------------------------ sounds: a short click at each beat time (seconds), for listening to a rhythm
+function clicks(times, dur) {
+  const a = audio(), n = Math.ceil((dur + 0.2) * SR), x = new Float32Array(n);
+  times.forEach(t => { const i0 = Math.round(t * SR);
+    for (let k = 0; k < 0.06 * SR && i0 + k < n; k++) x[i0 + k] += 0.7 * Math.sin(2 * Math.PI * 70 * k / SR) * Math.exp(-k / (0.012 * SR)) + 0.25 * Math.sin(2 * Math.PI * 140 * k / SR) * Math.exp(-k / (0.006 * SR)); });
+  return toBuf(x);
+}
+
+// ------------------------------------------------------------ a heart, drawn as a filled outline centred on (cx, cy), s across
+function heart(g, cx, cy, s, col = RED, opacity = 1) {
+  const k = s / 100;
+  el(g, 'path', { d: `M${cx},${cy + 38 * k} C${cx - 60 * k},${cy - 2 * k} ${cx - 52 * k},${cy - 52 * k} ${cx - 24 * k},${cy - 46 * k} C${cx - 10 * k},${cy - 43 * k} ${cx - 3 * k},${cy - 34 * k} ${cx},${cy - 26 * k} C${cx + 3 * k},${cy - 34 * k} ${cx + 10 * k},${cy - 43 * k} ${cx + 24 * k},${cy - 46 * k} C${cx + 52 * k},${cy - 52 * k} ${cx + 60 * k},${cy - 2 * k} ${cx},${cy + 38 * k} Z`, fill: col, opacity });
+}
+// a watch seen from behind, or a ring, as a small icon
+function watchIcon(g, cx, cy, s = 1) {
+  el(g, 'rect', { x: cx - 26 * s, y: cy - 60 * s, width: 52 * s, height: 120 * s, rx: 14 * s, fill: '#cfd6df' });
+  el(g, 'rect', { x: cx - 40 * s, y: cy - 40 * s, width: 80 * s, height: 80 * s, rx: 20 * s, fill: '#3a4250' });
+  el(g, 'circle', { cx, cy, r: 9 * s, fill: GREEN_LED });
+  [-1, 1].forEach(d => el(g, 'rect', { x: cx + d * 22 * s - 6 * s, y: cy - 6 * s, width: 12 * s, height: 12 * s, fill: '#111' }));
+}
+
+// ------------------------------------------------------------ light in tissue: a cross-section T = { top, bot, x0, x1, led, pd, parts } where each part is a
+// band {shape: 'band', y0, y1}, a circle {shape: 'circle', x, y, r} or an ellipse {shape: 'ellipse', x, y, rx, ry}, with a fill, a name, p (the
+// chance a photon is absorbed on one 13-unit step inside it) and art (true for arterial blood, which swells with each beat by the factor `grow`).
+// Photons start at the LED and take random walks; a walk that comes back out under the photodiode is detected. A picture of the mechanism, not to scale.
+function partAt(T, x, y, grow = 1) {
+  for (let i = T.parts.length - 1; i >= 0; i--) { const q = T.parts[i], k = q.art ? grow : 1;
+    if (q.shape === 'band' ? y >= q.y0 && y < q.y1 : q.shape === 'circle' ? (x - q.x) ** 2 + (y - q.y) ** 2 < (q.r * k) ** 2 :
+      ((x - q.x) / (q.rx * k)) ** 2 + ((y - q.y) / (q.ry * k)) ** 2 < 1) return q; }
+  return null;
+}
+const absorbAt = (T, x, y, grow) => { const q = partAt(T, x, y, grow); return q ? q.p * (q.art && q.shape === 'band' ? grow : 1) : 0; };   // a band of capillaries holds more blood, too
+function walk(T, r) {
+  const gauss = () => { let s = 0; for (let i = 0; i < 6; i++) s += r(); return (s - 3) * 1.41; };
+  let x = T.led + (r() - 0.5) * 24, y = T.top + 1, a = Math.PI / 2 + (r() - 0.5) * 1.2; const pts = [[x, y]], u = [];
+  for (let k = 0; k < 260; k++) {
+    a += gauss() * 0.75; x += 13 * Math.cos(a); y += 13 * Math.sin(a);
+    if (y < T.top) { pts.push([x, T.top]); break; }
+    if (x < T.x0 || x > T.x1 || y > T.bot) break;
+    pts.push([x, y]); u.push(r());
+  }
+  const e = pts[pts.length - 1];
+  return { pts, u, hit: e[1] <= T.top && Math.abs(e[0] - T.pd) < 38 };
+}
+// a set of walks to animate: two in five come back to the photodiode (if nothing absorbs them), so that the returning light is visible
+function walks(T, seed = 11) {
+  const r = rng(seed), back = [], other = [];
+  for (let n = 0; n < 20000 && (back.length < 60 || other.length < 90); n++) { const w = walk(T, r);
+    if (w.hit && back.length < 60) back.push(w); else if (!w.hit && w.pts.length > 6 && other.length < 90 && r() < 0.5) other.push(w); }
+  const all = []; for (let i = 0; i < 150; i++) all.push(i % 5 < 2 ? back[i % back.length] : other[i % other.length]);
+  return all;
+}
+// where a walk ends: the step at which it is absorbed, or its last point
+function fate(T, w, grow = 1) {
+  for (let k = 1; k < w.pts.length - 1; k++) if (w.u[k - 1] < absorbAt(T, w.pts[k][0], w.pts[k][1], grow)) return { k, absorbed: true };
+  return { k: w.pts.length - 1, absorbed: false };
+}
+// the pulse this cross-section gives: the share of the returned light lost when the arteries swell by 30%. Each walk that comes back under
+// the photodiode counts with its chance of not being absorbed on the way, at both sizes (the same walks, so the difference is not noise)
+function pulseShare(T, n = 40000, seed = 5) {
+  const r = rng(seed); let d0 = 0, d1 = 0;
+  const survive = (w, k) => w.pts.slice(1, -1).reduce((m, [x, y]) => m * (1 - absorbAt(T, x, y, k)), 1);
+  for (let i = 0; i < n; i++) { const w = walk(T, r); if (!w.hit) continue; d0 += survive(w, 1); d1 += survive(w, 1.3); }
+  return { detected: d0 / n, share: d0 ? (d0 - d1) / d0 : 0 };
+}
+function drawTissue(g, T, grow = 1) {
+  T.parts.forEach(q => { const k = q.art ? grow : 1, a = { fill: q.fill, stroke: q.stroke || 'none', 'stroke-width': 3 };
+    if (q.shape === 'band') el(g, 'rect', Object.assign({ x: T.x0, y: q.y0, width: T.x1 - T.x0, height: q.y1 - q.y0 }, a, { stroke: 'none' }));
+    else if (q.shape === 'circle') el(g, 'circle', Object.assign({ cx: q.x, cy: q.y, r: q.r * k }, a));
+    else el(g, 'ellipse', Object.assign({ cx: q.x, cy: q.y, rx: q.rx * k, ry: q.ry * k }, a)); });
+  T.parts.forEach(q => { if (!q.name) return;
+    if (q.shape === 'band') el(g, 'text', Object.assign({ x: T.x0 + 12, y: (q.y0 + q.y1) / 2 + 8, 'font-size': 21, fill: '#7a5a48', 'font-weight': 700 }, halo, { 'stroke-width': 4 }), q.name);
+    else label(g, q.lx || q.x, q.ly || q.y + (q.r || q.ry) * (q.art ? grow : 1) + 30, q.name, Object.assign({ 'font-size': 21, 'font-weight': 700, fill: q.ink || '#5a3b2e' }, halo, { 'stroke-width': 4 })); });
+}
+function drawSensor(g, T, lit, ledName = 'LED (green)') {
+  el(g, 'rect', { x: T.led - 120, y: T.top - 72, width: T.pd - T.led + 240, height: 70, rx: 14, fill: '#3a4250' });
+  el(g, 'rect', { x: T.led - 26, y: T.top - 24, width: 52, height: 22, rx: 4, fill: GREEN_LED });
+  el(g, 'rect', { x: T.pd - 30, y: T.top - 28, width: 60, height: 26, rx: 3, fill: '#111', stroke: lit ? GREEN_LED : '#111', 'stroke-width': 4 });
+  label(g, T.led, T.top - 88, ledName, { 'font-size': 22, 'font-weight': 700, fill: GREEN_LED });
+  label(g, T.pd, T.top - 88, 'photodiode', { 'font-size': 22, 'font-weight': 700 });
+}
+// photons in flight at time s: one leaves the LED every 0.07 s and moves 30 steps a second; returns true while one is arriving
+function drawPhotons(g, T, W, s, growOf = () => 1) {
+  let arrived = false;
+  for (let j = Math.max(0, Math.floor((s - 9) / 0.07)); j * 0.07 <= s; j++) {
+    const w = W[j % W.length], t0 = j * 0.07, f = fate(T, w, growOf(t0)), pos = (s - t0) * 30;
+    if (pos > f.k + 6) continue;
+    const k = Math.min(f.k, Math.floor(pos)), tail = w.pts.slice(Math.max(0, k - 5), k + 1), fade = pos > f.k ? 1 - (pos - f.k) / 6 : 1;
+    if (tail.length > 1) el(g, 'path', { d: tail.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(''), fill: 'none', stroke: GREEN_LED, 'stroke-width': 2.5, opacity: 0.45 * fade });
+    const [x, y] = w.pts[k];
+    if (f.absorbed && pos >= f.k) el(g, 'circle', { cx: x, cy: y, r: 6, fill: '#222', opacity: 0.6 * fade });
+    else el(g, 'circle', { cx: x, cy: y, r: 6, fill: GREEN_LED, stroke: '#fff', 'stroke-width': 1.5, opacity: fade });
+    if (!f.absorbed && w.hit && pos >= f.k && pos < f.k + 3) arrived = true;
+  }
+  return arrived;
+}
+// capillary loops along a band, from x0 to x1 every `gap`
+function capillaries(g, x0, x1, y, gap = 34, h = 30) {
+  for (let x = x0; x < x1; x += gap) el(g, 'path', { d: `M${x},${y} q8,${-h} 16,0`, fill: 'none', stroke: '#c9473f', 'stroke-width': 2.5, opacity: 0.75 });
+}
+
+// ------------------------------------------------------------ a slider in the bar (made by build.py as s-<id>, with its readout v-<id>): starts at v0,
+// shows fmt(value), and redraws the finished step when it moves; val(id) reads it
+function dial(id, v0, fmt) {
+  const s = $('s-' + id), show = () => { $('v-' + id).textContent = fmt(+s.value); };
+  s.value = v0; show();
+  s.addEventListener('input', () => { clearInterval(timer); t = STEPS[step].T || 0; show(); draw(); });
+}
+const val = id => +$('s-' + id).value;
+
+// ------------------------------------------------------------ light drawn as clean paths instead of photons. A reflection path (LED and photodiode
+// side by side on the skin at y0) is a shaded banana from x1 down to `depth` and back up to x2; dashes along its middle drift from the LED to the
+// photodiode at a steady pace (s is the clock).
+function banana(g, x1, x2, y0, depth, col, s, o = {}) {
+  const mx = (x1 + x2) / 2, w = o.w || 34, k = el(g, 'g', { opacity: o.opacity == null ? 1 : o.opacity });
+  const curve = (d, a = 0) => `M${x1 - a},${y0} C${x1 - a},${y0 + d * 1.3} ${x2 + a},${y0 + d * 1.3} ${x2 + a},${y0}`;
+  el(k, 'path', { d: curve(depth + w / 2, w / 2), fill: 'none', stroke: col, 'stroke-width': w, opacity: 0.18, 'stroke-linecap': 'round' });
+  el(k, 'path', { d: curve(depth), fill: 'none', stroke: col, 'stroke-width': 4, 'stroke-dasharray': '16 14', 'stroke-dashoffset': -(s * 40) % 30, opacity: 0.9 });
+  return k;
+}
+// a transmission beam from (x, y1) down to (x, y2), widening from w1 to w2; `fade(y)` (0 to 1) is how much light is left at depth y
+function beam(g, x, y1, y2, w1, w2, col, s, fade = () => 1) {
+  const n = 24;
+  for (let i = 0; i < n; i++) { const a = y1 + (y2 - y1) * i / n, b = y1 + (y2 - y1) * (i + 1) / n, wa = w1 + (w2 - w1) * i / n, wb = w1 + (w2 - w1) * (i + 1) / n;
+    el(g, 'path', { d: `M${x - wa / 2},${a} L${x + wa / 2},${a} L${x + wb / 2},${b + 0.5} L${x - wb / 2},${b + 0.5} Z`, fill: col, opacity: 0.32 * fade((a + b) / 2) }); }
+  [-0.25, 0, 0.25].forEach(f => el(g, 'line', { x1: x + f * w1, y1, x2: x + f * w2, y2, stroke: col, 'stroke-width': 3, 'stroke-dasharray': '14 14', 'stroke-dashoffset': -(s * 40) % 28, opacity: 0.8 }));
+}
+
+// ------------------------------------------------------------ light as a few fixed rays. Light travels in straight lines between scattering events, so
+// each ray is a list of points joined by straight segments, with a small grey dot at each scattering point. A ray ends in one of four ways: 'back'
+// (reaches the photodiode), 'away' (leaves the tissue elsewhere), 'absorbed', or 'blocked' (stopped by the sensor's divider). A ray that crosses
+// arterial blood (o.hit(x, y) true, or at its explicit `gate` point) is absorbed there whenever the artery is full (o.blood(arrival) > 0.45), so
+// each heartbeat visibly removes some of the light. One dot of light travels along each ray in a steady cycle of o.period seconds.
+function sampled(pts) {
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k < 20; k++) { const u = k / 20;
+    out.push({ x: pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u, y: pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u, i }); }
+  out.push({ x: pts[pts.length - 1][0], y: pts[pts.length - 1][1], i: pts.length - 1 });
+  let L = 0; out.forEach((p, j) => { if (j) L += Math.hypot(p.x - out[j - 1].x, p.y - out[j - 1].y); p.L = L; });
+  return out;
+}
+const RAYCACHE = new Map();
+function arrowHead(g, x, y, a, col, size = 13, opacity = 1) {
+  el(g, 'path', { d: `M${x},${y} L${x - Math.cos(a - 0.45) * size},${y - Math.sin(a - 0.45) * size} L${x - Math.cos(a + 0.45) * size},${y - Math.sin(a + 0.45) * size} Z`, fill: col, opacity });
+}
+const polyline = pts => 'M' + pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('L');   // points as {x, y}
+function rays(g, R, s, col, o = {}) {
+  const P = o.period || 3, v = o.speed || 190, bl = o.blood || (() => 0);
+  R.forEach((r, i) => {
+    const key = JSON.stringify(r.pts); if (!RAYCACHE.has(key)) RAYCACHE.set(key, sampled(r.pts));
+    const S = RAYCACHE.get(key), total = S[S.length - 1].L;
+    let gate = r.gate != null ? S.find(p => p.i === r.gate) : null;
+    if (!gate && o.hit) gate = S.find(p => o.hit(p.x, p.y));
+    const t0 = (((s - (r.delay != null ? r.delay : i * P / R.length)) % P) + P) % P, launch = s - t0;
+    const stopped = !!gate && bl(launch + gate.L / v) > 0.45, endL = stopped ? gate.L : total, fate = stopped ? 'absorbed' : r.end;
+    const route = S.filter(p => p.L <= endL), e = route[route.length - 1], pe = route[Math.max(0, route.length - 4)];
+    // the route: solid up to where it ends; the rest of a ray absorbed early, faint
+    if (stopped) el(g, 'path', { d: polyline(r.pts.map(([x, y]) => ({ x, y }))), fill: 'none', stroke: col, 'stroke-width': 2, opacity: 0.15 });
+    el(g, 'path', { d: polyline(route), fill: 'none', stroke: fate === 'away' ? '#9a9a9a' : col, 'stroke-width': 2.5, opacity: fate === 'away' ? 0.55 : 0.6 });
+    r.pts.slice(1, -1).forEach(([x, y], j) => { if (S.find(p => p.i === j + 1).L < endL - 1) el(g, 'circle', { cx: x, cy: y, r: 4.5, fill: '#7a7a7a' }); });
+    if (fate === 'absorbed') el(g, 'circle', { cx: e.x, cy: e.y, r: 7, fill: '#333', opacity: 0.7 });
+    else if (fate === 'blocked') el(g, 'rect', { x: e.x - 5, y: e.y - 5, width: 10, height: 10, fill: '#333' });
+    else arrowHead(g, e.x, e.y, Math.atan2(e.y - pe.y, e.x - pe.x), fate === 'away' ? '#9a9a9a' : col, 14);
+    // the moving dot, with a short tail; a ring where it is absorbed
+    const d = t0 * v;
+    if (d <= endL) { const j = S.findIndex(p => p.L >= d), p = S[Math.max(0, j)], tail = S.filter(q => q.L <= d && q.L >= d - 40);
+      if (tail.length > 1) el(g, 'path', { d: polyline(tail), fill: 'none', stroke: col, 'stroke-width': 6, opacity: 0.45, 'stroke-linecap': 'round' });
+      el(g, 'circle', { cx: p.x, cy: p.y, r: 7.5, fill: col, stroke: '#fff', 'stroke-width': 2 }); }
+    else if (d < endL + 60 && fate === 'absorbed') el(g, 'circle', { cx: e.x, cy: e.y, r: 8 + (d - endL) / 4, fill: 'none', stroke: '#333', 'stroke-width': 2, opacity: 1 - (d - endL) / 60 });
+  });
+}
+// a one-line key for the ray drawings, centred on x
+function rayKey(g, x, y, col, blocked = false) {
+  const items = [['dot', 'scattering'], ['back', 'reaches the photodiode'], ['abs', 'absorbed'], ['away', 'leaves elsewhere']].concat(blocked ? [['blk', 'blocked']] : []);
+  const W = items.map(([, t]) => 50 + t.length * 10.5), tot = W.reduce((a, b) => a + b, 0); let xx = x - tot / 2;
+  items.forEach(([k, t], i) => {
+    if (k === 'dot') el(g, 'circle', { cx: xx + 14, cy: y - 6, r: 5, fill: '#7a7a7a' });
+    if (k === 'back' || k === 'away') { el(g, 'line', { x1: xx, x2: xx + 26, y1: y - 6, y2: y - 6, stroke: k === 'away' ? '#9a9a9a' : col, 'stroke-width': 3 }); arrowHead(g, xx + 32, y - 6, 0, k === 'away' ? '#9a9a9a' : col, 12); }
+    if (k === 'abs') el(g, 'circle', { cx: xx + 14, cy: y - 6, r: 7, fill: '#333', opacity: 0.7 });
+    if (k === 'blk') el(g, 'rect', { x: xx + 9, y: y - 11, width: 10, height: 10, fill: '#333' });
+    el(g, 'text', { x: xx + 40, y, 'font-size': 18, fill: '#333' }, t); xx += W[i];
+  });
+}
+// a legend for the three endings
+function rayLegend(g, x, y, col) {
+  const k = el(g, 'g', {}), w = 380;
+  el(k, 'rect', { x: x - w, y, width: w, height: 118, rx: 8, fill: '#fff', 'fill-opacity': 0.92, stroke: '#d9d9d9', 'stroke-width': 1.5 });
+  [['back', 'scattered back to the photodiode'], ['absorbed', 'absorbed (blood absorbs most)'], ['away', 'scattered away']].forEach(([f, s], i) => {
+    const yy = y + 28 + i * 33;
+    el(k, 'line', { x1: x - w + 14, x2: x - w + 44, y1: yy, y2: yy, stroke: f === 'away' ? '#999' : col, 'stroke-width': 3 });
+    if (f === 'absorbed') el(k, 'circle', { cx: x - w + 48, cy: yy, r: 6, fill: '#333', opacity: 0.6 }); else arrowHead(k, x - w + 52, yy, 0, f === 'away' ? '#999' : col, 12);
+    el(k, 'text', { x: x - w + 66, y: yy + 7, 'font-size': 20, fill: INK }, s); });
+}
+
+// rays for a watch-style sensor, with the LED at (0, 0) on the skin and the photodiode at x = 280: shallow (green, mostly within the skin and the
+// capillaries) and deep (red and infrared, down past the arterioles). `gate` marks a crossing of the capillaries. placeRays moves them under a
+// sensor with its LED at x = led and its photodiode at x = pd on skin at y = top.
+const RAYSET = {
+  shallow: [
+  { pts: [[0, 0], [22, 46], [72, 73], [132, 68], [200, 76], [250, 46], [278, 0]], end: 'back' },
+  { pts: [[-2, 0], [35, 58], [110, 88], [190, 70], [258, 30], [276, 0]], end: 'back', gate: 2 },
+  { pts: [[2, 0], [40, 28], [95, 46], [160, 90], [230, 68], [280, 0]], end: 'back', gate: 3 },
+  { pts: [[-1, 0], [-28, 36], [-58, 58]], end: 'absorbed' },
+  { pts: [[-4, 0], [20, 58], [70, 96]], end: 'absorbed' },
+  { pts: [[0, 0], [-55, 30], [-115, 40], [-156, 0]], end: 'away' }],
+  deep: [
+  { pts: [[2, 0], [10, 60], [60, 120], [140, 130], [220, 114], [265, 58], [282, 0]], end: 'back' },
+  { pts: [[1, 0], [30, 78], [80, 138], [130, 168], [200, 148], [255, 78], [280, 0]], end: 'back' },
+  { pts: [[4, 0], [45, 108], [110, 208], [200, 200], [260, 108], [282, 0]], end: 'back' },
+  { pts: [[-2, 0], [35, 58], [110, 88], [190, 70], [258, 30], [276, 0]], end: 'back', gate: 2 },
+  { pts: [[3, 0], [40, 88], [20, 178], [-40, 248], [-90, 328]], end: 'away' },
+  { pts: [[0, 0], [-55, 30], [-115, 40], [-156, 0]], end: 'away' }]
+};
+const placeRays = (set, led, top, pd) => set.map(r => Object.assign({}, r, { pts: r.pts.map(([x, y]) => [led + x * (pd - led) / 280, top + y]) }));
+
+// ------------------------------------------------------------ a toggle button for steps that redraw every frame: it acts on pointerdown, because a
+// 'click' needs the same element under both pointerdown and pointerup, and the redraw replaces it in between
+function choose(g, x, y, text, on, col, fn) {
+  const w = 30 + text.length * 13, k = el(g, 'g', { style: 'cursor:pointer' });
+  el(k, 'rect', { x, y: y - 26, width: w, height: 44, rx: 8, fill: on ? col : '#fff', stroke: col, 'stroke-width': 2.5 });
+  el(k, 'text', { x: x + w / 2, y: y + 4, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: on ? '#fff' : col }, text);
+  k.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); fn(); });
+  return w + 12;
+}
+
+// ------------------------------------------------------------ chapter 10, opening: what continuous heart monitoring tells us, the ways a heartbeat can
+// be sensed (the chapter's introduction and its closing list of other modalities), and ECG and PPG recorded together from one patient
+// (BIDMC record 02, the chapter's worked example). Data from tools/ch10-data.json (made by tools/ch10-data.py).
+const D = {"bidmc":{"fs":125,"ppg":[0.3372,0.3636,0.39,0.4164,0.4418,0.4633,0.4829,0.4985,0.5122,0.523,0.5308,0.5357,0.5406,0.5454,0.5484,0.5503,0.5523,0.5523,0.5523,0.5503,0.5474,0.5425,0.5367,0.5308,0.524,0.5152,0.5044,0.4927,0.48,0.4672,0.4555,0.4438,0.433,0.4223,0.4135,0.4066,0.4018,0.3959,0.39,0.3861,0.3812,0.3773,0.3734,0.3695,0.3666,0.3627,0.3588,0.3558,0.3529,0.3509,0.348,0.346,0.3431,0.3402,0.3372,0.3431,0.3519,0.3548,0.3548,0.3529,0.3519,0.3509,0.349,0.347,0.3441,0.3421,0.3402,0.3382,0.3353,0.3333,0.3314,0.3294,0.3265,0.3255,0.3245,0.3236,0.3236,0.3245,0.3304,0.3402,0.3578,0.3812,0.4115,0.4477,0.4888,0.5259,0.5611,0.6002,0.6403,0.6784,0.7136,0.7458,0.7742,0.7986,0.8172,0.8319,0.8407,0.8436,0.8416,0.8368,0.8299,0.8201,0.8084,0.7957,0.782,0.7664,0.7507,0.7341,0.7165,0.6989,0.6833,0.6676,0.651,0.6354,0.6188,0.6041,0.5885,0.5748,0.5611,0.5484,0.5367,0.5249,0.5152,0.5064,0.4966,0.4868,0.477,0.4663,0.4565,0.4458,0.436,0.4252,0.4145,0.4037,0.3949,0.3871,0.3812,0.3744,0.3666,0.3597,0.3529,0.346,0.3392,0.3324,0.3275,0.3226,0.3177,0.3138,0.3108,0.3069,0.303,0.2991,0.2962,0.2923,0.2884,0.2854,0.2825,0.2806,0.2786,0.2776,0.2796,0.2835,0.2913,0.303,0.3216,0.3548,0.389,0.4154,0.4477,0.4819,0.5161,0.5484,0.5738,0.5934,0.6129,0.6305,0.6452,0.6579,0.6676,0.6755,0.6813,0.6852,0.6882,0.6882,0.6872,0.6852,0.6813,0.6755,0.6696,0.6608,0.651,0.6393,0.6266,0.6119,0.5973,0.5806,0.565,0.5503,0.5367,0.524,0.5112,0.4995,0.4888,0.48,0.4721,0.4653,0.4585,0.4526,0.4467,0.4409,0.436,0.4321,0.4282,0.4233,0.4184,0.4135,0.4096,0.4047,0.4008,0.3959,0.392,0.3881,0.3851,0.3832,0.3802,0.3763,0.3734,0.3705,0.3676,0.3646,0.3617,0.3588,0.3558,0.3519,0.349,0.347,0.346,0.3441,0.3412,0.3372,0.3343,0.3304,0.3284,0.3284,0.3314,0.3392,0.3539,0.3715,0.393,0.4223,0.4585,0.4985,0.5406,0.5826,0.6217,0.6589,0.6911,0.7204,0.7458,0.7683,0.785,0.7976,0.8084,0.8182,0.826,0.8309,0.8328,0.8328,0.8309,0.826,0.8201,0.8113,0.8006,0.7898,0.7771,0.7625,0.7468,0.7302,0.7126,0.694,0.6745,0.6549,0.6354,0.6158,0.5973,0.5816,0.567,0.5513,0.5357,0.52,0.5054,0.4897,0.4751,0.4565,0.4409,0.4301,0.4184,0.4086,0.3998,0.39,0.3793,0.3695,0.3588,0.349,0.3392,0.3304,0.3216,0.3138,0.306,0.3011,0.2962,0.2845,0.2698,0.26,0.2532,0.2483,0.2434,0.2395,0.2356,0.2317,0.2287,0.2258,0.2238,0.2238,0.2219,0.2209,0.2209,0.2229,0.2287,0.2395,0.2542,0.2747,0.3001,0.3275,0.3539,0.3783,0.4057,0.4379,0.4653,0.4839,0.5015,0.5161,0.5288,0.5396,0.5474,0.5533,0.5572,0.5591,0.5601,0.5601,0.5591,0.5572,0.5523,0.5464,0.5386,0.5308,0.52,0.5093,0.5005,0.4907,0.4809,0.4682,0.4555,0.4428,0.4301,0.4184,0.4066,0.3969,0.3871,0.3783,0.3705,0.3656,0.3617,0.3578,0.3548,0.3509,0.347,0.3421,0.3392,0.3363,0.3314,0.3284,0.3245,0.3216,0.3187,0.3157,0.3138,0.3108,0.3079,0.305,0.302,0.2991,0.2972,0.2942,0.2923,0.2903,0.2894,0.2894,0.2884,0.2864,0.2845,0.2825,0.2796,0.2776,0.2747,0.2727,0.2718,0.2708,0.2727,0.2766,0.2845,0.2972,0.3167,0.3421,0.3734,0.4096,0.4487,0.4897,0.5298,0.5679,0.6031,0.6295,0.65,0.6686,0.6823,0.6921,0.698,0.6999,0.6989,0.695,0.6901,0.6833,0.6755,0.6667,0.6579,0.6481,0.6383,0.6276,0.6158,0.6041,0.5914,0.5787,0.565,0.5503,0.5367,0.522,0.5103,0.4985,0.4858,0.4741,0.4624,0.4516,0.4409,0.4311,0.4213,0.4115,0.4018,0.393,0.3851,0.3783,0.3705,0.3617,0.3539,0.3451,0.3372,0.3294,0.3216,0.3138,0.3069,0.3001,0.2933,0.2884,0.2845,0.2796,0.2747,0.2698,0.2659,0.261,0.2571,0.2542,0.2512,0.2483,0.2454,0.2434,0.2424,0.2405,0.2385,0.2366,0.2336,0.2326,0.2326,0.2346,0.2405,0.2502,0.2649,0.2845,0.306,0.3284,0.3568,0.3871,0.4174,0.4467,0.4741,0.4976,0.5181,0.5357,0.5503,0.5621,0.5699,0.5758,0.5806,0.5855,0.5885,0.5904,0.5904,0.5904,0.5885,0.5865,0.5816,0.5767,0.5689,0.5621,0.5533,0.5435,0.5318,0.5191,0.5064,0.4927,0.479,0.4672,0.4555,0.4448,0.436,0.4291,0.4233,0.4174,0.4115,0.4076,0.4027,0.3978,0.3939,0.39,0.3851,0.3812,0.3773,0.3744,0.3724,0.3695,0.3666,0.3636,0.3597,0.3568,0.3539,0.3509,0.348,0.3451,0.3421,0.3392,0.3372,0.3363,0.3343,0.3324,0.3304,0.3275,0.3255,0.3226,0.3284,0.3392,0.3421,0.3431,0.3431,0.3431,0.3431,0.3441,0.346,0.3519,0.3627,0.3773,0.3978,0.4233,0.4526,0.4829,0.5132,0.5396,0.5621,0.5836,0.6041,0.6227,0.6373,0.65,0.6598,0.6676,0.6725,0.6764,0.6784,0.6784,0.6774,0.6755,0.6725,0.6696,0.6647,0.6579,0.651,0.6422,0.6315,0.6198,0.607,0.5924,0.5797,0.567,0.5533,0.5406,0.5279,0.5161,0.5064,0.4976,0.4897,0.4819,0.476,0.4692,0.4643,0.4594,0.4546,0.4487,0.4438,0.4389,0.434,0.4291,0.4252,0.4213,0.4174,0.4135,0.4096,0.4066,0.4037,0.4008,0.3978,0.3949,0.391,0.3881,0.3842,0.3812,0.3783,0.3744,0.3715,0.3695,0.3685,0.3666,0.3646,0.3627,0.3607,0.3578,0.3558,0.3529,0.3509,0.35,0.3509,0.3558,0.3636,0.3744,0.39,0.4115,0.437,0.4653,0.4946,0.523,0.5503,0.5748,0.5973,0.6149,0.6276,0.6373,0.6461,0.654,0.6598,0.6637,0.6667,0.6676,0.6676,0.6667,0.6647,0.6608,0.6559,0.65,0.6432,0.6344,0.6246,0.6139,0.6012,0.5885,0.5748,0.5611,0.5474,0.5337,0.522,0.5112,0.5024,0.4936,0.4858,0.478,0.4721,0.4663,0.4604,0.4546,0.4497,0.4448,0.4399,0.435,0.4311,0.4282,0.4242,0.4203,0.4164,0.4125,0.4086,0.4057,0.4018,0.3988,0.3949,0.391,0.3881,0.3861,0.3832,0.3802,0.3773,0.3754,0.3724,0.3695,0.3666,0.3646,0.3617,0.3588,0.3558,0.3548,0.3529,0.3509,0.349,0.348,0.348,0.3509,0.3588,0.3705,0.3871,0.4086,0.434,0.4585,0.4809,0.5064,0.5318,0.5562,0.5767,0.5953,0.61,0.6217,0.6315,0.6383,0.6442,0.6481,0.65,0.65,0.6491,0.6471,0.6442,0.6403,0.6354,0.6285,0.6207,0.611,0.6002,0.5885,0.5777,0.566,0.5533,0.5396,0.5269,0.5142,0.5015,0.4897,0.48,0.4712,0.4624,0.4555,0.4506,0.4458,0.4409,0.436,0.4311,0.4252,0.4203,0.4145,0.4096,0.4057,0.4008,0.3969,0.393,0.39,0.3871,0.3832,0.3802,0.3763,0.3724,0.3685,0.3656,0.3627,0.3588,0.3558,0.3529,0.3509,0.349,0.347,0.3451,0.3421,0.3392,0.3372,0.3343,0.3314,0.3284,0.3255,0.3236,0.3226,0.3236,0.3284,0.3206,0.3118,0.3216,0.3441,0.3754,0.4106,0.4487,0.4848,0.5191,0.5503,0.5738,0.5924,0.61,0.6256,0.6383,0.6491,0.6559,0.6618,0.6647,0.6657,0.6657,0.6637,0.6598,0.6549,0.6491,0.6403,0.6305,0.6188,0.6041,0.5885,0.5718,0.5533,0.5347,0.5152,0.4966,0.4809,0.4682,0.4546,0.4418,0.4301,0.4194,0.4096,0.4018,0.3949,0.3881,0.3812,0.3744,0.3676,0.3627,0.3578,0.3519,0.346,0.3402,0.3353,0.3294,0.3245,0.3196,0.3157,0.3108,0.3069,0.304,0.3011,0.2972,0.2933,0.2894,0.2864,0.2825,0.2796,0.2766,0.2747,0.2718,0.2688,0.2649,0.263,0.261,0.2571,0.2542,0.2512,0.2502,0.2502,0.2551,0.2659,0.2825,0.306,0.3353,0.3656,0.3969,0.433,0.4702,0.5064,0.5386,0.5679,0.5924,0.6129,0.6295,0.6432,0.654,0.6618,0.6667,0.6686,0.6706,0.6716,0.6706,0.6686,0.6647,0.6589,0.652,0.6432,0.6324,0.6207,0.608,0.5943,0.5787,0.5621,0.5435,0.524,0.5054,0.4868,0.4692,0.4555,0.4438,0.437,0.435,0.436,0.4409,0.4487,0.4565,0.4653,0.4741,0.4809,0.4868,0.4927,0.4976,0.5024,0.5054,0.5073,0.5073,0.5034,0.4966,0.4858,0.4721,0.4565,0.4389,0.4194,0.3998,0.3793,0.3588,0.3402,0.3245,0.3118,0.2981,0.2854,0.2747,0.2659,0.259,0.2542,0.2493,0.2454,0.2424,0.2405,0.2405,0.2444,0.2522,0.2659,0.2845,0.3099,0.3412,0.3763,0.4135,0.4506,0.4858,0.5191,0.5454,0.566,0.5865,0.6051,0.6207,0.6324,0.6412,0.6481,0.653,0.6549,0.6559,0.6549,0.653,0.65,0.6452,0.6393,0.6315,0.6227,0.6119,0.6002,0.5865,0.5718,0.5562,0.5406,0.524,0.5093,0.4956,0.4819,0.4692,0.4565,0.4458,0.436,0.4272,0.4203,0.4135,0.4076,0.4018,0.3969,0.393,0.389,0.3851,0.3812,0.3763,0.3724,0.3685,0.3646,0.3607,0.3568,0.3539,0.349,0.346,0.3431,0.3412,0.3382,0.3353,0.3324,0.3294,0.3275,0.3245,0.3216,0.3177,0.3148,0.3118,0.3099,0.3079,0.306,0.304,0.3011,0.2991,0.2991,0.3011,0.3089,0.3216,0.3402,0.3656,0.392,0.4194,0.4536,0.4897,0.5259,0.5591,0.5904,0.6168,0.6403,0.6794,0.7253,0.7537,0.7722,0.783,0.7889,0.7937,0.7957,0.7957,0.7957,0.7937,0.7898,0.784,0.7762,0.7664,0.7537,0.741,0.7273,0.7097,0.6911,0.6716,0.651,0.6305,0.611,0.5924,0.5767,0.5611,0.5484,0.5367,0.5269,0.5191,0.5112,0.5044,0.4966,0.4888,0.4809,0.4741,0.4672,0.4594,0.4526,0.4458,0.4399,0.436,0.4311,0.4262,0.4203,0.4145,0.4086,0.4037,0.3978,0.393,0.3881,0.3832,0.3783,0.3744,0.3724,0.3695,0.3666,0.3627,0.3597,0.3548,0.35,0.3451,0.3402,0.3363,0.3333,0.3324,0.3343,0.3402,0.35,0.3666,0.391,0.4223,0.4585,0.4995,0.5415,0.5826,0.6217,0.6559,0.6823,0.7028,0.7234,0.74,0.7546,0.7664,0.7752,0.783,0.7889,0.7918,0.7928,0.7918,0.7879,0.782,0.7752,0.7664,0.7566,0.7439,0.7302,0.7146,0.697,0.6794,0.6598,0.6403,0.6217,0.6061,0.5914,0.5767,0.5631,0.5503,0.5386,0.5288,0.5191,0.5103,0.5024,0.4946,0.4868,0.48,0.4741,0.4672,0.4604,0.4526,0.4458,0.4399,0.434,0.4282,0.4213,0.4154,0.4086,0.4047,0.4008,0.3959,0.391,0.3861,0.3812,0.3763,0.3705,0.3656,0.3607,0.3568,0.3509,0.346,0.3421,0.3392,0.3363,0.3324,0.3284,0.3245,0.3216,0.3196,0.3216,0.3275,0.3392,0.3588,0.3812,0.4076,0.4409,0.48,0.5191,0.5582,0.5953,0.6276,0.6559,0.6804,0.7009,0.7165,0.7292,0.737,0.7419,0.7468,0.7498,0.7517,0.7507,0.7488,0.7439,0.738,0.7302,0.7204,0.7097,0.698,0.6852,0.6696,0.652,0.6334,0.6139,0.5943,0.5758,0.5582,0.5415,0.5269,0.5132,0.5005,0.4917,0.4829,0.4751,0.4663,0.4575,0.4487,0.4409,0.433,0.4262,0.4184,0.4125,0.4057,0.4008,0.3969,0.392,0.3871,0.3822,0.3763,0.3715,0.3666,0.3607,0.3558,0.3509,0.346,0.3412,0.3372,0.3353,0.3324,0.3284,0.3245,0.3196,0.3157,0.3118,0.3069,0.302,0.2981,0.2942,0.2923,0.2923,0.2923,0.2972,0.306,0.3206,0.3431,0.3715,0.4057,0.4438,0.4829,0.521,0.5562,0.5846,0.608,0.6305,0.651,0.6686,0.6823,0.6931,0.7009,0.7067,0.7116,0.7146,0.7155,0.7136,0.7116,0.7077,0.6901,0.6657,0.6481,0.6324,0.6178,0.6022,0.5855,0.567,0.5484,0.5298,0.5132,0.4976,0.4819,0.4672,0.4536,0.4409,0.4301,0.4203,0.4115,0.4037,0.3959,0.389,0.3842,0.3793,0.3744,0.3685,0.3627,0.3578,0.3519,0.348,0.3431,0.3382,0.3333,0.3275,0.3226,0.3187,0.3148,0.3108,0.306,0.3011,0.2962,0.2923,0.2884,0.2845,0.2806,0.2766,0.2727,0.2698,0.2678,0.2649,0.262,0.2581,0.2551,0.2522,0.2502,0.2512,0.2561,0.2649,0.2815,0.304,0.3294,0.3568,0.391,0.4301,0.4692,0.5073,0.5415,0.5718,0.5973,0.6188,0.6373,0.652,0.6618,0.6696,0.6764,0.6823,0.6872,0.6901,0.6911,0.6911,0.6892,0.6852,0.6804,0.6725,0.6628,0.653,0.6412,0.6276,0.6119,0.5953,0.5787,0.5621,0.5454,0.5288,0.5142,0.5005,0.4878,0.478,0.4702,0.4624,0.4546,0.4477,0.4418,0.435,0.4291,0.4233,0.4174,0.4125,0.4066,0.4018,0.3969,0.392,0.3871,0.3832,0.3793,0.3744,0.3705,0.3656,0.3617,0.3578,0.3539,0.349,0.346,0.3431,0.3402,0.3363,0.3324,0.3294,0.3255,0.3226,0.3196,0.3167,0.3128,0.3099,0.3079,0.3079,0.3069,0.3089,0.3148,0.3245,0.3412,0.3646,0.3939,0.4282,0.4643,0.5015,0.5347,0.5621,0.5836,0.6041,0.6237,0.6432,0.6618,0.6823,0.7028,0.7234,0.7419,0.7585,0.7722,0.781,0.7879,0.7937,0.8016,0.8094,0.8162,0.8231,0.827,0.828,0.825,0.8162,0.8035,0.7859,0.7664,0.7468,0.7234,0.6989,0.6735,0.6491,0.6256,0.6022,0.5797,0.5582,0.5386,0.5191,0.5024,0.4878,0.4721,0.4565,0.4409,0.4252,0.4106,0.3969,0.3832,0.3695,0.3578,0.346,0.3353,0.3275,0.3196,0.3118,0.303,0.2952,0.2864,0.2786,0.2718,0.2649,0.259,0.2532,0.2473,0.2424,0.2395,0.2346,0.2307,0.2258,0.2209,0.216,0.2121,0.2102,0.2102,0.215,0.2248,0.2424,0.262,0.2874,0.3187,0.3568,0.3959,0.435,0.4731,0.5073,0.5376,0.565,0.5875,0.6061,0.6198,0.6295,0.6393,0.6481,0.6559,0.6618,0.6667,0.6696,0.6716,0.6716,0.6696,0.6667,0.6608,0.6549,0.6461,0.6354,0.6227,0.609,0.5934,0.5767,0.5601,0.5445,0.5249,0.5054,0.4917,0.4809,0.4731,0.4663,0.4594,0.4536,0.4487,0.4438,0.4389,0.434,0.4282,0.4233,0.4184,0.4135,0.4096,0.4057,0.4018,0.3988,0.3949,0.391,0.3871,0.3832,0.3793,0.3754,0.3715,0.3676,0.3656,0.3636,0.3607,0.3578,0.3539,0.3509,0.348,0.3451,0.3421,0.3392,0.3353,0.3314,0.3275,0.3255,0.3236,0.3236,0.3245,0.3304,0.3402,0.3558,0.3763,0.4018,0.4301,0.4594,0.4888,0.5142,0.5347,0.5562,0.5758,0.5924,0.6061,0.6178,0.6256,0.6324,0.6364,0.6403,0.6412,0.6412,0.6403,0.6383,0.6354,0.6315,0.6266,0.6198,0.611,0.6002,0.5885,0.5748,0.5601,0.5464,0.5337,0.522,0.5093,0.4966,0.4848,0.4741,0.4653,0.4565,0.4487,0.4418,0.435,0.4291,0.4242,0.4203,0.4154,0.4115,0.4066,0.4018,0.3969,0.391,0.3861,0.3812,0.3763,0.3715,0.3666,0.3636,0.3597,0.3558,0.3519,0.348,0.3451,0.3421,0.3392,0.3363,0.3333,0.3294,0.3255,0.3226,0.3206,0.3177,0.3148,0.3118,0.3089,0.306,0.303,0.302,0.302,0.306,0.3138,0.3265,0.3412,0.3588,0.3832,0.4106,0.4409,0.4702,0.4985,0.524,0.5464,0.566,0.5826,0.5963,0.6051,0.6119,0.6168,0.6217,0.6246,0.6276,0.6276,0.6276,0.6256,0.6227,0.6178,0.6119,0.6051,0.5963,0.5875,0.5767,0.565,0.5513,0.5367,0.523,0.5083,0.4946,0.4809,0.4692,0.4585,0.4506,0.4438,0.4379,0.4321,0.4262,0.4213,0.4154,0.4106,0.4057,0.4008,0.3959,0.39,0.3851,0.3802,0.3773,0.3734,0.3695,0.3656,0.3617,0.3578,0.3529,0.348,0.3441,0.3402,0.3353,0.3324,0.3294,0.3265,0.3226,0.3196,0.3167,0.3138,0.3108,0.3079,0.305,0.3011,0.2981,0.2962,0.2952,0.2952,0.2972,0.303,0.3128,0.3275,0.347,0.3724,0.4018,0.4321,0.4633,0.4936,0.5181,0.5386,0.5582,0.5758,0.5904,0.6031,0.6139,0.6227,0.6285,0.6334,0.6364,0.6383,0.6383,0.6364,0.6344,0.6315,0.6266,0.6217,0.6139,0.6051,0.5934,0.5816,0.5679,0.5533,0.5376,0.523,0.5103,0.4976,0.4848,0.4721,0.4614,0.4526,0.4438,0.436,0.4282,0.4213,0.4145,0.4086,0.4037,0.3998,0.3959,0.389,0.3822,0.3744,0.3676,0.3607,0.3548,0.349,0.3431,0.3372,0.3333,0.3294,0.3255,0.3206,0.3157,0.3108,0.306,0.3001,0.2952,0.2913,0.2874,0.2845,0.2825,0.2815,0.2806,0.2776,0.2737,0.2698,0.2669,0.2659,0.2688,0.2766,0.2913,0.3148,0.346,0.3793,0.4145,0.4555,0.4985,0.5415,0.5797,0.6129,0.6412,0.6657,0.6872,0.7087,0.7302,0.7537,0.7722,0.7898,0.8084,0.827,0.8426,0.8534,0.8602,0.8622,0.8612,0.8583,0.8544,0.8495,0.8426,0.8338,0.8221,0.8055,0.783,0.7537,0.7194,0.6804,0.6403,0.5982,0.5572,0.5161,0.4809,0.4497,0.4164,0.3842,0.3548,0.3275,0.304,0.2835,0.2659,0.2532,0.2424,0.2346,0.2287,0.2258,0.2248,0.2238,0.2229,0.2219,0.2199,0.2199,0.219,0.219,0.2199,0.2209,0.2219,0.2229,0.2248,0.2258,0.2258,0.2248,0.2229,0.2209,0.218,0.215,0.2131,0.2102,0.2082,0.2072,0.2082,0.2141,0.2238,0.2414,0.2659,0.2991,0.3392,0.3832,0.4291,0.476,0.521,0.5621,0.5943,0.6198,0.6452,0.6686,0.6892,0.7067,0.7224,0.7351,0.7449,0.7527,0.7595,0.7644,0.7664,0.7654,0.7625,0.7595,0.7546,0.7498,0.7458,0.741,0.738,0.7341,0.7282,0.7224,0.7136,0.7058,0.696,0.6862,0.6745,0.6637,0.652,0.6393,0.6285,0.6168,0.6061,0.5953,0.5846,0.5738,0.5631,0.5523,0.5376,0.521,0.5024,0.4819,0.4604,0.4379,0.4154,0.3939,0.3734,0.3558,0.3421,0.3314,0.3226,0.3157,0.3099,0.305,0.3011,0.2981,0.2962,0.2942,0.2923,0.2903,0.2884,0.2874,0.2874,0.2854,0.2835,0.2825,0.2825,0.2864,0.2942,0.3099,0.3333,0.3636,0.3998,0.436,0.4712,0.5112,0.5513,0.5894,0.6227,0.652,0.6755,0.695,0.7116,0.7243,0.7341,0.7419,0.7458,0.7468,0.7478,0.7468,0.7449,0.7419,0.738,0.7322,0.7243,0.7146,0.7028,0.6882,0.6735,0.6579,0.6403,0.6207,0.6022,0.5836,0.567,0.5513,0.5367,0.523,0.5112,0.5015,0.4917,0.4848,0.479,0.4731,0.4672,0.4614,0.4546,0.4477,0.4409,0.435,0.4282,0.4223,0.4174,0.4125,0.4086,0.4037,0.3988,0.3939,0.389,0.3842,0.3783,0.3734,0.3685,0.3656,0.3646,0.3627,0.3607,0.3588,0.3558,0.3519,0.347,0.3441,0.3412,0.3402,0.3421,0.347,0.3578,0.3724,0.39,0.4096,0.437,0.4702,0.5073,0.5474,0.5894,0.6295,0.6676,0.7028,0.7331,0.7595,0.7801,0.7947,0.8094,0.8221,0.8309,0.8358,0.8348,0.8299,0.8192,0.8055,0.7879,0.7683,0.7458,0.7243,0.7028,0.6784,0.653,0.6276,0.6031,0.5777,0.5533,0.5318,0.5112,0.4927,0.4751,0.4624,0.4506,0.4399,0.4301,0.4213,0.4135,0.4057,0.3988,0.393,0.3871,0.3812,0.3754,0.3705,0.3666,0.3627,0.3578,0.3519,0.346,0.3402,0.3333,0.3275,0.3216,0.3157,0.3099,0.304,0.3001,0.2972,0.2942,0.2903,0.2864,0.2825,0.2796,0.2757,0.2718,0.2688,0.2659,0.263,0.26,0.2581,0.2571,0.2561,0.2551,0.2561,0.261,0.2708,0.2864,0.3079,0.3363,0.3695,0.4047,0.437,0.4663,0.4976,0.5269,0.5533,0.5758,0.5953,0.611,0.6227,0.6334,0.6403,0.6461,0.65,0.651,0.65,0.6491,0.6471,0.6432,0.6383,0.6315,0.6227,0.6119,0.5992,0.5855,0.5709,0.5572,0.5445,0.5298,0.5142,0.4995,0.4848,0.4721,0.4614,0.4546,0.4516,0.4516,0.4565,0.4633,0.4721,0.48,0.4888,0.4976,0.5034,0.5073,0.5083,0.5073,0.5034,0.4985,0.4927,0.4858,0.48,0.4731,0.4663,0.4585,0.4506,0.4428,0.435,0.4272,0.4184,0.4086,0.3998,0.39,0.3812,0.3744,0.3685,0.3627,0.3568,0.3509,0.3451,0.3412,0.3372,0.3353,0.3363,0.3402,0.35,0.3617,0.3773,0.3998,0.4262,0.4565,0.4888,0.52,0.5484,0.5738,0.5953,0.6129,0.6256,0.6354,0.6412,0.6442,0.6461,0.6471,0.6461,0.6432,0.6383,0.6324,0.6256,0.6168,0.608,0.5973,0.5865,0.5748,0.5611,0.5454,0.5288,0.5112,0.4927,0.4741,0.4555,0.4389,0.4233,0.4086,0.3959,0.3861,0.3783,0.3705,0.3636,0.3568,0.3509,0.3451,0.3402,0.3353,0.3314,0.3265,0.3216,0.3177,0.3148,0.3118,0.3089,0.305,0.3011,0.2981,0.2942,0.2903,0.2874,0.2854,0.2835,0.2815,0.2815,0.2815,0.2806,0.2796,0.2786,0.2766,0.2747,0.2727,0.2708,0.2688,0.2659,0.2639,0.2639,0.2639,0.2659,0.2708,0.2766,0.2864,0.303,0.3255,0.3529,0.3822,0.4145,0.4458,0.4721,0.4946,0.5171,0.5376,0.5552,0.5709,0.5836,0.5943,0.6031,0.61,0.6158,0.6198,0.6217,0.6227,0.6217,0.6198,0.6168,0.6129,0.607,0.6002,0.5924,0.5826,0.5718,0.5601,0.5474,0.5347,0.524,0.5112,0.4985,0.4868,0.4751,0.4653,0.4565,0.4487,0.4418,0.436,0.4311,0.4262,0.4213,0.4174,0.4135,0.4086,0.4037,0.3998,0.3978,0.3978,0.3998,0.4047,0.4115,0.4213,0.4291,0.437,0.4438,0.4497,0.4516,0.4516,0.4487,0.4438,0.4379,0.4321,0.4262,0.4223,0.4194,0.4164,0.4135,0.4096,0.4027,0.3939,0.3832,0.3724,0.3607,0.3509,0.3441,0.3412,0.3441,0.3509,0.3617,0.3802,0.4037,0.4301,0.4585,0.4868,0.5142,0.5386,0.5601,0.5797,0.5973,0.611,0.6217,0.6295,0.6364,0.6412,0.6452,0.6471,0.6481,0.6471,0.6442,0.6393,0.6324,0.6237,0.6149,0.6041,0.5904,0.5758,0.5601,0.5425,0.5249,0.5073,0.4907,0.4751,0.4604,0.4467,0.434,0.4242,0.4164,0.4076,0.3998,0.392,0.3851,0.3783,0.3724,0.3666,0.3617,0.3558,0.3509,0.347,0.3441,0.3412,0.3372,0.3343,0.3304,0.3275,0.3255,0.3226,0.3206,0.3177,0.3157,0.3138,0.3118,0.3108,0.3089,0.3069,0.305,0.303,0.3011,0.3001,0.2981,0.2962,0.2942,0.2923,0.2913,0.2903,0.2913,0.2933,0.2981,0.3089,0.3245,0.3451,0.3705,0.3998,0.4311,0.4624,0.4927,0.5171,0.5367,0.5562,0.5738,0.5894,0.6022,0.6119,0.6207,0.6266,0.6315,0.6344,0.6364,0.6364,0.6344,0.6315,0.6276,0.6227,0.6158,0.608,0.5992,0.5885,0.5767,0.564,0.5503,0.5357,0.523,0.5112,0.4995,0.4868,0.476,0.4663,0.4575,0.4497,0.4418,0.436,0.4291,0.4242,0.4203,0.4164,0.4125,0.4086,0.4037,0.3988,0.3939,0.389,0.3851,0.3802,0.3754,0.3715,0.3676,0.3646,0.3636,0.3627,0.3636,0.3656,0.3705,0.3763,0.3832,0.39,0.3969,0.4027,0.4066,0.4096,0.4115,0.4125,0.4125,0.4115,0.4115,0.4115,0.4115,0.4125,0.4145,0.4184,0.4242,0.4321,0.4418,0.4565,0.4751,0.4956,0.5171,0.5386,0.5591,0.5767,0.5914,0.6031,0.6354,0.6774,0.6999,0.7126,0.7214,0.7263,0.7292,0.7302,0.7292,0.7273,0.7243,0.7194,0.7126,0.7038,0.6931,0.6813,0.6657,0.6481,0.6276,0.6051,0.5826,0.5591,0.5376,0.5152,0.4946,0.4751,0.4575,0.4428,0.4301,0.4174,0.4047,0.393,0.3822,0.3705,0.3597,0.349,0.3392,0.3294,0.3206,0.3138,0.3079,0.302,0.2962,0.2903,0.2845,0.2786,0.2737,0.2688,0.2649,0.26,0.2561,0.2522,0.2493,0.2463,0.2434,0.2405,0.2375,0.2356,0.2336,0.2307,0.2287,0.2268,0.2238,0.2209,0.219,0.219,0.218,0.219,0.2229,0.2336,0.2512,0.2757,0.3079,0.3451,0.3861,0.4282,0.4702,0.5044,0.5347,0.564,0.5914,0.6149,0.6344,0.65,0.6618,0.6716,0.6784,0.6833,0.6862,0.6862,0.6843,0.6813,0.6764,0.6706,0.6618,0.651,0.6383,0.6237,0.607,0.5894,0.5709,0.5513,0.5347,0.5191,0.5024,0.4858,0.4702,0.4555,0.4418,0.4301,0.4203,0.4115,0.4037,0.3959,0.39,0.3842,0.3783,0.3715,0.3656,0.3597,0.3529,0.347,0.3402,0.3343,0.3284,0.3226,0.3177,0.3138,0.3099,0.306,0.302,0.2972,0.2933,0.2884,0.2835,0.2786,0.2747,0.2698,0.2659,0.263,0.26,0.2571,0.2532,0.2493,0.2454,0.2414,0.2385,0.2356,0.2356,0.2385,0.2473,0.263,0.2815,0.305,0.3363,0.3734,0.4135,0.4555,0.4956,0.5327,0.565,0.5924,0.6149,0.6334,0.6471,0.6559,0.6628,0.6686,0.6725,0.6745,0.6745,0.6725,0.6686,0.6647,0.6579,0.65,0.6393,0.6276,0.6149,0.6002,0.5826,0.564,0.5445,0.5249,0.5044,0.4858,0.4672,0.4506,0.437,0.4272,0.4223,0.4194,0.4203,0.4252,0.434,0.4448,0.4555,0.4672,0.476,0.4839,0.4888,0.4927,0.4936,0.4946,0.4936,0.4927,0.4907,0.4878,0.4819,0.4741,0.4653,0.4546,0.4428,0.4311,0.4203,0.4115,0.4018,0.393,0.3842,0.3773,0.3705,0.3656,0.3597,0.3539,0.349,0.3431,0.3392,0.3363,0.3333,0.3314,0.3324,0.3363,0.346,0.3617,0.3832,0.4115,0.4428,0.477,0.5112,0.5406,0.565,0.5885,0.609,0.6256,0.6383,0.6481,0.654,0.6569,0.6569,0.6549,0.65,0.6442,0.6364,0.6266,0.6158,0.6031,0.5953,0.5875,0.5758,0.5601,0.5415,0.521,0.4995,0.477,0.4565,0.4379,0.4184,0.3988,0.3802,0.3636,0.348,0.3353,0.3245,0.3148,0.306,0.2991,0.2942,0.2913,0.2884,0.2845,0.2806,0.2757,0.2718,0.2678,0.2639,0.261,0.2581,0.2542,0.2512,0.2493,0.2483,0.2463,0.2444,0.2434,0.2424,0.2405,0.2385,0.2375,0.2366,0.2366,0.2366,0.2375,0.2385,0.2375,0.2375,0.2356,0.2346,0.2326,0.2317,0.2317,0.2336,0.2385,0.2493,0.2649,0.2854,0.3089,0.3421,0.3802,0.4223,0.4643,0.5054,0.5445,0.5816,0.6168,0.651,0.6843,0.7116,0.7361,0.7634,0.7898,0.8123,0.8319,0.8465,0.8573,0.8651,0.869,0.871,0.871,0.869,0.8641,0.8553,0.8436,0.8289,0.8094,0.7859,0.7605,0.7322,0.7019,0.6725,0.6432,0.6149,0.5904,0.5699,0.5494,0.5308,0.5132,0.4976,0.4829,0.4702,0.4594,0.4497,0.4399,0.4311,0.4233,0.4154,0.4096,0.4037,0.3969,0.39,0.3832,0.3754,0.3676,0.3597,0.3519,0.3431,0.3363,0.3304,0.3255,0.3187,0.3128,0.306,0.2991,0.2923,0.2854,0.2786,0.2718,0.2649,0.2571,0.2502,0.2463,0.2434,0.2395,0.2375,0.2385,0.2454,0.2581,0.2786,0.306,0.3402,0.3793,0.4203,0.4565,0.4888,0.521,0.5523,0.5797,0.6031,0.6237,0.6403,0.654,0.6647,0.6725,0.6784,0.6823,0.6843,0.6833,0.6823,0.6794,0.6755,0.6696,0.6628,0.654,0.6422,0.6295,0.6149,0.5992,0.5836,0.5679,0.5523,0.5357,0.52,0.5054,0.4927,0.4819,0.4712,0.4624,0.4546,0.4477,0.4409,0.436,0.4311,0.4262,0.4213,0.4154,0.4106,0.4047,0.3998,0.3949,0.39,0.3861,0.3812,0.3783,0.3754,0.3705,0.3666,0.3617,0.3578,0.3529,0.349,0.3441,0.3402,0.3363,0.3333,0.3304,0.3294,0.3265,0.3236,0.3206,0.3177,0.3148,0.3118,0.3089,0.306,0.304,0.305,0.3099,0.3177,0.3304,0.3509,0.3773,0.4106,0.4477,0.4897,0.5337,0.5777,0.6198,0.6608,0.6989,0.7292,0.7546,0.7801,0.8035,0.824,0.8407,0.8534,0.8632,0.869,0.872,0.8729,0.872,0.869,0.8632,0.8534,0.8426,0.828,0.8104,0.7898,0.7674,0.7429,0.7165,0.6911,0.6657,0.6256,0.5806,0.5533,0.5327,0.5161,0.5034,0.4927,0.4829,0.4751,0.4672,0.4594,0.4516,0.4438,0.437,0.4301,0.4242,0.4174,0.4106,0.4027,0.3939,0.3861,0.3793,0.3715,0.3636,0.3558,0.348,0.3412,0.3353,0.3284,0.3206,0.3138,0.3069,0.3001,0.2942,0.2874,0.2815,0.2757,0.2698,0.2639,0.26,0.2561,0.2522,0.2483,0.2444,0.2424,0.2424,0.2463,0.2561,0.2718,0.2923,0.3167,0.3412,0.3666,0.3949,0.4233,0.4506,0.4751,0.4976,0.5161,0.5308,0.5435,0.5523,0.5601,0.566,0.5689,0.5709,0.5728,0.5738,0.5738,0.5718,0.5699,0.565,0.5601,0.5523,0.5435,0.5337,0.524,0.5132,0.5024,0.4897,0.477,0.4653,0.4536,0.4428,0.433,0.4242,0.4164,0.4096,0.4037,0.3988,0.3949,0.391,0.3861,0.3822,0.3773,0.3734,0.3695,0.3656,0.3617,0.3578,0.3539,0.3519,0.349,0.346,0.3421,0.3382,0.3343,0.3304,0.3265,0.3226,0.3196,0.3167,0.3138,0.3108,0.3089,0.3079,0.305,0.303,0.3001,0.2981,0.2952,0.2923,0.2894,0.2864,0.2835,0.2815,0.2806,0.2815,0.2854,0.2923,0.305,0.3216,0.3431,0.3685,0.3969,0.4252,0.4546,0.4809,0.5024,0.5191,0.5367,0.5513,0.5631,0.5728,0.5806,0.5865,0.5904,0.5934,0.5943,0.5934,0.5914,0.5894,0.5855,0.5836,0.5816,0.5806,0.5816,0.5836,0.5855,0.5875,0.5885,0.5885,0.5875,0.5846,0.5816,0.5777,0.5738,0.5709,0.5689,0.567,0.565,0.5631,0.5591,0.5523,0.5435,0.5327,0.522,0.5103,0.4966,0.4819,0.4682,0.4555,0.4428,0.4321,0.4223,0.4135,0.4057,0.3988,0.393,0.3871,0.3822,0.3773,0.3724,0.3666,0.3607,0.3558,0.3509,0.3451,0.3392,0.3333,0.3265,0.3216,0.3167,0.3099,0.302,0.2952,0.2874,0.2806,0.2737,0.2688,0.2669,0.2678,0.2737,0.2835,0.2952,0.3128,0.3343,0.3578,0.3822,0.4057,0.4272,0.4458,0.4614,0.4741,0.4848,0.4927,0.4976,0.5005,0.5034,0.5044,0.5054,0.5044,0.5034,0.5015,0.4976,0.4936,0.4878,0.4819,0.4751,0.4682,0.4594,0.4487,0.437,0.4242,0.4115,0.3978,0.3851,0.3734,0.3627,0.3539,0.346,0.3402,0.3353,0.3314,0.3275,0.3236,0.3304,0.3421,0.3451,0.3451,0.3431,0.3402,0.3382,0.3363,0.3343,0.3324,0.3294,0.3265,0.3236,0.3206,0.3187,0.3157,0.3138,0.3118,0.3089,0.3069,0.3069,0.306,0.305,0.305,0.304,0.303,0.302,0.3011,0.3001,0.2981,0.2972,0.2952,0.2952,0.2962,0.2962,0.2981,0.303,0.3118,0.3284,0.3519,0.3832,0.4223,0.4682,0.5181,0.5689,0.6149,0.6549,0.697,0.738,0.7752,0.8074,0.8348,0.8573,0.8749,0.8895,0.9013,0.9101,0.9169,0.9208,0.9247,0.9277,0.9296,0.9277,0.9228,0.914,0.9022,0.8866,0.868,0.8465,0.8231,0.8006,0.7791,0.7556,0.7322,0.7097,0.6892,0.6706,0.654,0.6403,0.6276,0.6158,0.6041,0.5943,0.5855,0.5758,0.566,0.5562,0.5454,0.5327,0.521,0.5083,0.4966,0.4848,0.4731,0.4624,0.4526,0.4448,0.436,0.4252,0.4145,0.4037,0.392,0.3812,0.3724,0.3627,0.3539,0.3451,0.3402,0.3343,0.3284,0.3206,0.3138,0.3069,0.3011,0.2952,0.2894,0.2845,0.2815,0.2825,0.2884,0.2991,0.3157,0.3412,0.3724,0.4086,0.4497,0.4907,0.5318,0.5699,0.6041,0.6344,0.6598,0.6784,0.6931,0.7067,0.7194,0.7302,0.738,0.7449,0.7498,0.7527,0.7537,0.7527,0.7498,0.7458,0.741,0.7331,0.7243,0.7126,0.6989,0.6833,0.6667,0.65,0.6334,0.6168,0.6002,0.5855,0.5738,0.5631,0.5533,0.5445,0.5357,0.5269,0.52,0.5122,0.5064,0.4995,0.4936,0.4888,0.4839,0.479,0.4741,0.4692,0.4643,0.4575,0.4516,0.4458,0.4399,0.435,0.4301,0.4252,0.4213,0.4184,0.4164,0.4135,0.4106,0.4076,0.4037,0.3998,0.3969,0.393,0.389,0.3861,0.3822,0.3783,0.3763,0.3734,0.3705,0.3676,0.3646,0.3636,0.3666,0.3724,0.3851,0.4037,0.4301,0.4633,0.4946,0.5269,0.564,0.6022,0.6383,0.6716,0.7019,0.7273,0.7478,0.7654,0.7801,0.7908,0.7976,0.8006,0.8045,0.8064,0.8064,0.8055,0.8025,0.7976,0.7908,0.782,0.7722,0.7605,0.7468,0.7322,0.7185,0.7019,0.6843,0.6667,0.65,0.6334,0.6168,0.6022,0.5885,0.5767,0.565,0.5562,0.5494,0.5425,0.5357,0.5288,0.523,0.5171,0.5112,0.5054,0.4995,0.4927,0.4868,0.4624,0.4301,0.4125,0.4008,0.393,0.3871,0.3822,0.3783,0.3744,0.3715,0.3676,0.3646,0.3607,0.3568,0.3548,0.3519,0.348,0.3451,0.3412,0.3382,0.3343,0.3314,0.3284,0.3255,0.3236,0.3206,0.3187,0.3187,0.3196,0.3226,0.3284,0.3382,0.3539,0.3744,0.3998,0.4282,0.4594,0.4907,0.5161,0.5386,0.5601,0.5797,0.5973,0.6119,0.6246,0.6334,0.6403,0.6461,0.65,0.653,0.654,0.653,0.65,0.6471,0.6422,0.6364,0.6295,0.6207,0.611,0.5992,0.5865,0.5728,0.5582,0.5454,0.5327,0.52,0.5073,0.4946,0.4839,0.4741,0.4663,0.4614,0.4594,0.4604,0.4643,0.4712,0.477,0.4839,0.4917,0.4985,0.5044,0.5083,0.5103,0.5112,0.5103,0.5093,0.5083,0.5054,0.5015,0.4976,0.4927,0.4878,0.4839,0.479,0.4751,0.4721,0.4692,0.4672,0.4663,0.4643,0.4633,0.4614,0.4594,0.4575,0.4546,0.4516,0.4477,0.4428,0.437,0.4311,0.4252,0.4203,0.4174,0.4154,0.4174,0.4223,0.433,0.4467,0.4633,0.4819,0.5015,0.52,0.5367,0.5503,0.5611,0.5679,0.5709,0.5728,0.5738,0.5718,0.5689,0.565,0.5601,0.5542,0.5474,0.5396,0.5298,0.52,0.5103,0.4995,0.4878,0.4741,0.4604,0.4448,0.4291,0.4125,0.3969,0.3812,0.3666,0.3529,0.3431,0.3343,0.3265,0.3187,0.3108,0.305,0.2991,0.2952,0.2913,0.2874,0.2845,0.2806,0.2776,0.2747,0.2727,0.2708,0.2688,0.2659,0.2639,0.261,0.259,0.2561,0.2542,0.2522,0.2502,0.2493,0.2493,0.2473,0.2454,0.2444,0.2434,0.2424,0.2424,0.2414,0.2405,0.2395,0.2385,0.2366,0.2356,0.2346,0.2336,0.2317,0.2307,0.2297,0.2317,0.2375,0.2473,0.263,0.2835,0.3089,0.3343,0.3607,0.39,0.4213,0.4516,0.48,0.5064,0.5308,0.5523,0.5728,0.5924,0.611,0.6295,0.6432,0.6549,0.6676,0.6804,0.6911,0.7009,0.7097,0.7155,0.7204,0.7224,0.7234,0.7214,0.7165,0.7097,0.6989,0.6852,0.6686,0.65,0.6305,0.609,0.5885,0.567,0.5474,0.5288,0.5112,0.4976,0.4858,0.4751,0.4653,0.4565,0.4497,0.4418,0.435,0.4291,0.4223,0.4145,0.4066,0.4008,0.3939,0.3871,0.3793,0.3715,0.3636,0.3617,0.3607,0.3568,0.35,0.3431,0.3363,0.3284,0.3226,0.3167,0.3099,0.303,0.2952,0.2884,0.2825,0.2757,0.2698,0.2639,0.2571,0.2522,0.2483,0.2454,0.2434,0.2444,0.2493,0.26,0.2766,0.3001,0.3275,0.3588,0.391,0.4233,0.4546,0.48,0.5015,0.522,0.5415,0.5582,0.5728,0.5846,0.5953,0.6031,0.609,0.6139,0.6168,0.6178,0.6178,0.6158,0.6139,0.611,0.6061,0.5992,0.5914,0.5816,0.5709,0.5582,0.5454,0.5337,0.522,0.5112,0.4995,0.4888,0.478,0.4692,0.4604,0.4536,0.4477,0.4418,0.437,0.4321,0.4291,0.4262,0.4223,0.4194,0.4154,0.4115,0.4076,0.4037,0.4008,0.3969,0.393,0.39,0.3871,0.3842,0.3812,0.3783,0.3744,0.3705,0.3676,0.3636,0.3617,0.3597,0.3597,0.3607,0.3636,0.3676,0.3724,0.3793,0.389,0.4018,0.4174,0.435,0.4526,0.4692,0.4829,0.4936,0.5015,0.5054,0.5093,0.5142,0.521,0.5308,0.5425,0.5572,0.5728,0.5885,0.6031,0.6168,0.6285,0.6383,0.6452,0.651,0.6579,0.6637,0.6696,0.6755,0.6804,0.6843,0.6872,0.6882,0.6882,0.6862,0.6823,0.6764,0.6686,0.6589,0.6471,0.6344,0.6198,0.6041,0.5875,0.5699,0.5533,0.5376,0.522,0.5083,0.4966,0.4848,0.4741,0.4633,0.4546,0.4458,0.4379,0.4301,0.4223,0.4154,0.4086,0.4037,0.3988,0.393,0.3881,0.3822,0.3763,0.3705,0.3656,0.3607,0.3568,0.3529,0.349,0.346,0.3441,0.3431,0.3412,0.3382,0.3363,0.3333,0.3314,0.3284,0.3255,0.3236,0.3206,0.3187,0.3177,0.3177,0.3167,0.3148,0.3128,0.3118,0.3108,0.3118,0.3157,0.3226,0.3353,0.3539,0.3783,0.4027,0.4291,0.4604,0.4936,0.5279,0.5591,0.5885,0.6139,0.6364,0.6549,0.6706,0.6823,0.6901,0.695,0.6999,0.7028,0.7058,0.7058,0.7048,0.7028,0.698,0.6931,0.6852,0.6764,0.6657,0.6549,0.6432,0.6305,0.6158,0.6012,0.5855,0.5709,0.5562,0.5435,0.5308,0.52,0.5103,0.5024,0.4956,0.4888,0.4819,0.4751,0.4682,0.4624,0.4565,0.4516,0.4458,0.4399,0.434,0.4282,0.4242,0.4213,0.4164,0.4125,0.4076,0.4027,0.3988,0.3949,0.391,0.3861,0.3822,0.3783,0.3793,0.3842,0.3842,0.3822,0.3802,0.3763,0.3734,0.3695,0.3666,0.3636,0.3597,0.3568,0.3519,0.349,0.348,0.346,0.347,0.3519,0.3617,0.3773,0.3988,0.4272,0.4594,0.4946,0.5318,0.5631,0.5914,0.6198,0.6461,0.6696,0.6892,0.7058,0.7194,0.7302,0.738,0.7429,0.7458,0.7458,0.7449,0.7419,0.739,0.7341,0.7282,0.7204,0.7106,0.6989,0.6852,0.6706,0.6549,0.6373,0.6217,0.607,0.5924,0.5767,0.5611,0.5474,0.5337,0.522,0.5112,0.5015,0.4927,0.4848,0.479,0.4741,0.4682,0.4614,0.4555,0.4487,0.4428,0.436,0.4291,0.4233,0.4174,0.4115,0.4066,0.4018,0.3978,0.3939,0.39,0.3851,0.3812,0.3763,0.3715,0.3666,0.3627,0.3578,0.3529,0.35,0.349,0.347,0.348,0.3509,0.3558,0.3627,0.3715,0.3793,0.3871,0.3939,0.4018,0.4106,0.4184,0.4291,0.4448,0.4672,0.4956,0.5288,0.567,0.608,0.6481,0.6862,0.7204,0.7507,0.7732,0.7908,0.8074,0.8231,0.8358,0.8456,0.8534,0.8583,0.8612,0.8612,0.8592,0.8553,0.8485,0.8387,0.828,0.8143,0.7986,0.7801,0.7595,0.737,0.7116,0.6862,0.6589,0.6315,0.6041,0.5806,0.5601,0.5386,0.5171,0.4976,0.479,0.4624,0.4458,0.4311,0.4174,0.4037,0.391,0.3783,0.3685,0.3607,0.3509,0.3412,0.3304,0.3216,0.3118,0.304,0.2962,0.2884,0.2815,0.2757,0.2708,0.2678,0.263,0.259,0.2551,0.2512,0.2483,0.2454,0.2424,0.2395,0.2366,0.2336,0.2307,0.2297,0.2287,0.2268,0.2248,0.2219,0.2199,0.219,0.2199,0.2248,0.2336,0.2483,0.2698,0.2942,0.3206,0.3548,0.392,0.4311,0.4692,0.5054,0.5386,0.5679,0.5934,0.6139,0.6315,0.6452,0.6559,0.6628,0.6686,0.6735,0.6774,0.6784,0.6794,0.6774,0.6755,0.6706,0.6647,0.6559,0.6471,0.6373,0.6246,0.611,0.5953,0.5797,0.5631,0.5464,0.5318,0.5171,0.5044,0.4936,0.4829,0.4751,0.4682,0.4624,0.4555,0.4506,0.4458,0.4409,0.436,0.4311,0.4252,0.4203,0.4154,0.4125,0.4096,0.4066,0.4018,0.3978,0.3939,0.39,0.3861,0.3822,0.3783,0.3744,0.3705,0.3676,0.3646,0.3627,0.3607,0.3588,0.3558,0.3539,0.3519,0.35,0.348,0.347,0.3451,0.3431,0.3421,0.3412,0.3402,0.3392,0.3412,0.346,0.3548,0.3685,0.3881,0.4125,0.4409,0.4712,0.4985,0.523,0.5484,0.5728,0.5953,0.6149,0.6315,0.6461,0.6569,0.6657,0.6725,0.6774,0.6804,0.6823,0.6813,0.6804,0.6784,0.6755,0.6716,0.6657,0.6579,0.65,0.6393,0.6285,0.6158,0.6041,0.5914,0.5777,0.565,0.5513,0.5396,0.5269,0.5161,0.5073,0.4985,0.4907,0.4839,0.478,0.4731,0.4682,0.4624,0.4575,0.4526,0.4477,0.4428,0.4379,0.433,0.4282,0.4233,0.4194,0.4154,0.4125,0.4086,0.4057,0.4018,0.3978,0.3939,0.39,0.3871,0.3842,0.3812,0.3783,0.3754,0.3724,0.3705,0.3676,0.3646,0.3627,0.3607,0.3578,0.3558,0.3529,0.35,0.347,0.3451,0.3451,0.347,0.3519,0.3617,0.3763,0.3969,0.4213,0.4497,0.48,0.5112,0.5415,0.5679,0.5924,0.61,0.6237,0.6373,0.65,0.6598,0.6676,0.6735,0.6774,0.6804,0.6813,0.6804,0.6794,0.6755,0.6706,0.6657,0.6579,0.65,0.6403,0.6295,0.6168,0.6041,0.5904,0.5758,0.5611,0.5474,0.5347,0.524,0.5132,0.5024,0.4936,0.4848,0.477,0.4712,0.4663,0.4624,0.4614,0.4614,0.4624,0.4643,0.4682,0.4721,0.477,0.4809,0.4848,0.4888,0.4927,0.4966,0.5015,0.5054,0.5083,0.5103,0.5103,0.5103,0.5093,0.5073,0.5044,0.5024,0.5005,0.4985,0.4966,0.4946,0.4917,0.4897,0.4878,0.4848,0.4809,0.476,0.4712,0.4653,0.4585,0.4526,0.4477,0.4448,0.4458,0.4497,0.4565,0.4653,0.48,0.4985,0.52,0.5425,0.564,0.5836,0.6012,0.6158,0.6266,0.6354,0.6403,0.6432,0.6442,0.6442,0.6432,0.6403,0.6364,0.6315,0.6256,0.6178,0.609,0.5992,0.5885,0.5767,0.566,0.5533,0.5386,0.524,0.5083,0.4927,0.477,0.4624,0.4487,0.436,0.4242,0.4145,0.4066,0.3998,0.393,0.3861,0.3812,0.3763,0.3715,0.3676,0.3636,0.3597,0.3558,0.3519,0.35,0.347,0.3441,0.3412,0.3382,0.3363,0.3333,0.3314,0.3284,0.3265,0.3236,0.3206,0.3196,0.3187,0.3167,0.3157,0.3148,0.3138,0.3128,0.3108,0.3089,0.3069,0.305,0.303,0.302,0.2894,0.2678,0.2561,0.2493,0.2463,0.2454,0.2483,0.2571,0.2718,0.2942,0.3255,0.3617,0.3969,0.4321,0.4712,0.5112,0.5494,0.5836,0.6139,0.6393,0.6608,0.6784,0.6931,0.7038,0.7097,0.7136,0.7165,0.7175,0.7165,0.7136,0.7087,0.7028,0.694,0.6843,0.6716,0.6579,0.6422,0.6266,0.611,0.5934,0.5738,0.5542,0.5347,0.5161,0.5005,0.4858,0.4751,0.4672,0.4624,0.4594,0.4594,0.4614,0.4633,0.4663,0.4692,0.4721,0.4731,0.4751,0.476,0.477,0.479,0.4819,0.4848,0.4868,0.4897,0.4917,0.4917,0.4897,0.4858,0.48,0.4731,0.4663,0.4585,0.4516,0.4467,0.4418,0.4379,0.433,0.4291,0.4252,0.4213,0.4174,0.4135,0.4086,0.4027,0.3959,0.3881,0.3812,0.3754,0.3695,0.3666,0.3685,0.3763,0.391,0.4115,0.4379,0.4682,0.4995,0.5308,0.5572,0.5777,0.5982,0.6168,0.6305,0.6412,0.6481,0.652,0.653,0.653,0.65,0.6452,0.6393,0.6324,0.6237,0.6139,0.6022,0.5885,0.5738,0.5572,0.5386,0.5191,0.4985,0.477,0.4546,0.437,0.4203,0.4037,0.3881,0.3734,0.3597,0.348,0.3363,0.3275,0.3187,0.3118,0.305,0.2981,0.2942,0.2903,0.2874,0.2825,0.2786,0.2737,0.2698,0.2659,0.262,0.2581,0.2542,0.2502,0.2483,0.2463,0.2444,0.2424,0.2395,0.2375,0.2356,0.2326,0.2307,0.2278,0.2258,0.2238,0.2219,0.2209,0.2209,0.219,0.217,0.215,0.2121,0.2092,0.2063,0.2043,0.2043,0.2063,0.2141,0.2248,0.2414,0.2659,0.2981,0.3372,0.3812,0.4262,0.4712,0.5142,0.5533,0.5865,0.6168,0.6432,0.6628,0.6784,0.695,0.7126,0.7302,0.7478,0.7634,0.7771,0.7898,0.7996,0.8064,0.8113,0.8123,0.8104,0.8074,0.8035,0.7967,0.7879,0.7762,0.7615,0.7439,0.7253,0.7058,0.6852,0.6676,0.652,0.6354,0.6207,0.608,0.5963,0.5855,0.5758,0.566,0.5572,0.5474,0.5376,0.5269,0.5161,0.5064,0.4946,0.4809,0.4672,0.4536,0.4389,0.4233,0.4086,0.3939,0.3793,0.3656,0.3529,0.3421,0.3314,0.3187,0.3069,0.2952,0.2835,0.2727,0.262,0.2512,0.2414,0.2317,0.2219,0.215,0.2102,0.2043,0.1975,0.1916,0.1877,0.1848,0.2033,0.2346,0.259,0.2835,0.3108,0.3382,0.3656,0.3988,0.433,0.4672,0.4995,0.5288,0.5542,0.5767,0.5953,0.61,0.6227,0.6324,0.6383,0.6432,0.6461,0.6491,0.65,0.65,0.6481,0.6452,0.6403,0.6334,0.6256,0.6158,0.6051,0.5943,0.5816,0.567,0.5523,0.5367,0.522,0.5073,0.4936,0.4809,0.4692,0.4594,0.4506,0.4438,0.4379,0.433,0.4282,0.4233,0.4184,0.4135,0.4086,0.4037,0.3988,0.3939,0.389,0.3861,0.3842,0.3812,0.3783,0.3754,0.3724,0.3695,0.3666,0.3636,0.3607,0.3568,0.3539,0.3509,0.349,0.348,0.346,0.3441,0.3421,0.3402,0.3382,0.3353,0.3333,0.3304,0.3275,0.3245,0.3226,0.3216,0.3206,0.3216,0.3265,0.3353,0.3509,0.3724,0.3998,0.4321,0.4682,0.5044,0.5415,0.5718,0.5973,0.6227,0.6461,0.6657,0.6833,0.697,0.7077,0.7155,0.7214,0.7253,0.7273,0.7263,0.7243,0.7224,0.7175,0.7116,0.7048,0.696,0.6852,0.6725,0.6589,0.6432,0.6276,0.611,0.5953,0.5806,0.565,0.5503,0.5357,0.522,0.5103,0.4995,0.4897,0.4819,0.4741,0.4672,0.4624,0.4594,0.4575,0.4565,0.4575,0.4604,0.4633,0.4663,0.4692,0.4721,0.4741,0.477,0.479,0.4809,0.4829,0.4858,0.4888,0.4927,0.4956,0.4985,0.5005,0.5005,0.4995,0.4966,0.4927,0.4878,0.4829,0.478,0.4721,0.4663,0.4604,0.4546,0.4487,0.4418,0.436,0.4301,0.4262,0.4233,0.4242,0.4282,0.437,0.4516,0.4712,0.4946,0.522,0.5503,0.5787,0.6061,0.6295,0.65,0.6637,0.6735,0.6813,0.6882,0.6921,0.694,0.6931,0.6911,0.6882,0.6833,0.6764,0.6686,0.6598,0.65,0.6393,0.6266,0.6129,0.5982,0.5826,0.565,0.5474,0.5298,0.5112,0.4936,0.477,0.4633,0.4516,0.4399,0.4291,0.4194,0.4106,0.4037,0.3969,0.39,0.3851,0.3793,0.3744,0.3705,0.3676,0.3636,0.3597,0.3568,0.3529,0.349,0.346,0.3421,0.3392,0.3363,0.3333,0.3304,0.3284,0.3265,0.3245,0.3226,0.3206,0.3187,0.3167,0.3157,0.3138,0.3118,0.3099,0.3079,0.3069,0.306,0.305,0.303,0.3011,0.2991,0.2972,0.2962,0.2962,0.2981,0.303,0.3128,0.3275,0.3451,0.3656,0.3949,0.4291,0.4672,0.5064,0.5454,0.5816,0.6139,0.6412,0.6647,0.6833,0.696,0.7048,0.7126,0.7194,0.7234,0.7263,0.7263,0.7243,0.7224,0.7194,0.7155,0.7116,0.7077,0.7019,0.695,0.6882,0.6794,0.6696,0.6608,0.652,0.6442,0.6383,0.6334,0.6295,0.6246,0.6198,0.6149,0.608,0.6002,0.5904,0.5806,0.5709,0.5591,0.5484,0.5367,0.5259,0.5161,0.5073,0.4995,0.4927,0.4858,0.479,0.4712,0.4643,0.4575,0.4497,0.4418,0.434,0.4252,0.4154,0.4076,0.3998,0.391,0.3812,0.3715,0.3627,0.3529,0.3431,0.3343,0.3255,0.3177,0.3099,0.3011,0.2952,0.2903,0.2835,0.2766,0.2698,0.263,0.2581,0.2571,0.259,0.2678,0.2835,0.306,0.3304,0.3568,0.389,0.4242,0.4604,0.4946,0.5249,0.5523,0.5758,0.5963,0.6119,0.6246,0.6344,0.6412,0.6442,0.6471,0.6491,0.6491,0.6471,0.6432,0.6383,0.6315,0.6217,0.611,0.5992,0.5826,0.567,0.5552,0.5406,0.524,0.5073,0.4907,0.4751,0.4604,0.4467,0.434,0.4233,0.4135,0.4066,0.4008,0.3949,0.39,0.3842,0.3793,0.3734,0.3676,0.3617,0.3568,0.3519,0.348,0.3451,0.3421,0.3402,0.3372,0.3343,0.3304,0.3265,0.3226,0.3187,0.3157,0.3118,0.3089,0.3069,0.306,0.303,0.3011,0.2981,0.2952,0.2923,0.2903,0.2884,0.2864,0.2845,0.2825,0.2796,0.2786,0.2776,0.2757,0.2747,0.2757,0.2796,0.2874,0.302,0.3226,0.35,0.3832,0.4203,0.4546,0.4858,0.521,0.5552,0.5865,0.6139,0.6373,0.6569,0.6725,0.6852,0.695,0.7019,0.7058,0.7077,0.7077,0.7058,0.7028,0.6989,0.6921,0.6843,0.6735,0.6618,0.6481,0.6324,0.6158,0.5992,0.5846,0.567,0.5494,0.5318,0.5142,0.4985,0.4829,0.4702,0.4575,0.4477,0.4389,0.4301,0.4233,0.4174,0.4115,0.4057,0.3998,0.3939,0.3881,0.3822,0.3773,0.3724,0.3676,0.3627,0.3597,0.3578,0.3539,0.3509,0.346,0.3421,0.3382,0.3343,0.3304,0.3265,0.3236,0.3196,0.3167,0.3157,0.3148,0.3128,0.3108,0.3079,0.3069,0.305,0.303,0.3011,0.2981,0.2962,0.2942,0.2942,0.2952,0.2991,0.306,0.3187,0.3382,0.3646,0.3969,0.437,0.48,0.524,0.566,0.6041,0.6344,0.6589,0.6823,0.7038,0.7224,0.737,0.7488,0.7585,0.7644,0.7683,0.7703,0.7693,0.7674,0.7625,0.7576,0.7507,0.7429,0.7331,0.7214,0.7077,0.6921,0.6755,0.6569,0.6373,0.6168,0.5992,0.5836,0.567,0.5513,0.5367,0.523,0.5103,0.4995,0.4907,0.4819,0.4731,0.4653,0.4585,0.4526,0.4467,0.4399,0.434,0.4282,0.4223,0.4174,0.4115,0.4066,0.4008,0.3959,0.39,0.3861,0.3832,0.3793,0.3754,0.3715,0.3676,0.3636,0.3607,0.3568,0.3529,0.348,0.3441,0.3421,0.3402,0.3392,0.3363,0.3343,0.3314,0.3284,0.3245,0.3216,0.3187,0.3167,0.3177,0.3216,0.3294,0.3412,0.3617,0.3881,0.4223,0.4604,0.5015,0.5445,0.5855,0.6237,0.6579,0.6872,0.7087,0.7253,0.741,0.7537,0.7644,0.7722,0.7771,0.7801,0.7801,0.7791,0.7762,0.7713,0.7644,0.7556,0.7458,0.7351,0.7214,0.7058,0.6892,0.6657,0.6442,0.6276,0.61,0.5865,0.565,0.5523,0.5386,0.5249,0.5112,0.4995,0.4888,0.479,0.4712,0.4633,0.4555,0.4477,0.4409,0.436,0.4301,0.4252,0.4194,0.4135,0.4076,0.4018,0.3969,0.392,0.3871,0.3822,0.3783,0.3744,0.3705,0.3676,0.3646,0.3607,0.3568,0.3529,0.348,0.3441,0.3412,0.3382,0.3353,0.3333,0.3304,0.3294,0.3265,0.3236,0.3206,0.3177,0.3138,0.3108,0.3089,0.3079,0.3108,0.3167,0.3294,0.3451,0.3656,0.3939,0.4282,0.4682,0.5103,0.5523,0.5924,0.6295,0.6618,0.6892,0.7126,0.7282,0.74,0.7498,0.7585,0.7644,0.7683,0.7703,0.7693,0.7674,0.7625,0.7576,0.7507,0.7439,0.7361,0.7282,0.7204,0.7116,0.7019,0.6931,0.6833,0.6745,0.6657,0.6589,0.652,0.6471,0.6422,0.6383,0.6344,0.6315,0.6276,0.6246,0.6227,0.6207,0.6188,0.6168,0.6139,0.611,0.6061,0.6012,0.5953,0.5894,0.5816,0.5738,0.566,0.5572,0.5474,0.5376,0.5269,0.5161,0.5044,0.4946,0.4839,0.4731,0.4604,0.4477,0.434,0.4194,0.4047,0.39,0.3754,0.3578,0.3421,0.3314,0.3226,0.3108,0.2981,0.2894,0.2796,0.2688,0.26,0.2532,0.2502,0.2542,0.2639,0.2815,0.303,0.3284,0.3588,0.391,0.4262,0.4614,0.4936,0.524,0.5494,0.5718,0.5904,0.6051,0.6158,0.6227,0.6266,0.6295,0.6315,0.6315,0.6295,0.6266,0.6217,0.6158,0.608,0.5992,0.5875,0.5767,0.565,0.5513,0.5308,0.5073,0.4917,0.479,0.4643,0.4497,0.435,0.4213,0.4076,0.3959,0.39,0.3842,0.3773,0.3705,0.3656,0.3617,0.3558,0.35,0.3451,0.3382,0.3333,0.3294,0.3275,0.3245,0.3196,0.3167,0.3138,0.3089,0.305,0.302,0.2981,0.2942,0.2903,0.2874,0.2854,0.2845,0.2825,0.2796,0.2776,0.2757,0.2727,0.2708,0.2688,0.2688,0.2688,0.2708,0.2747,0.2796,0.2845,0.2913,0.3001,0.3108,0.3245,0.3421,0.3666,0.3969,0.434,0.4751,0.5142,0.5523,0.5953,0.6383,0.6784,0.7146,0.7439,0.7674,0.7859,0.7996,0.8094,0.8172,0.8221,0.8231,0.8221,0.8211,0.8192,0.8152,0.8113,0.8045,0.7957,0.785,0.7713,0.7556,0.7361,0.7165,0.697,0.6735,0.6481,0.6227,0.5963,0.5699,0.5445,0.521,0.4976,0.476,0.4565,0.4379,0.4233,0.4106,0.3969,0.3832,0.3695,0.3568,0.3441,0.3324,0.3196,0.3079,0.2972,0.2874,0.2796,0.2737,0.2659,0.259,0.2522,0.2463,0.2395,0.2336,0.2287,0.2229,0.218,0.2141,0.2102,0.2072,0.2063,0.2043,0.2024,0.1994,0.1975,0.1945,0.1926,0.1916,0.1896,0.1877,0.1867,0.1867,0.1877,0.1906,0.1965,0.2063,0.2219,0.2444,0.2737,0.3089,0.348,0.39,0.4321,0.4721,0.5054,0.5327,0.5601,0.5836,0.6051,0.6217,0.6354,0.6461,0.654,0.6598,0.6628,0.6647,0.6637,0.6618,0.6579,0.652,0.6442,0.6344,0.6237,0.61,0.5953,0.5787,0.5621,0.5435,0.5259,0.5103,0.4956,0.4809,0.4653,0.4516,0.4379,0.4272,0.4174,0.4086,0.4008,0.3939,0.3881,0.3842,0.3802,0.3744,0.3695,0.3646,0.3597,0.3548,0.3509,0.347,0.3421,0.3382,0.3343,0.3314,0.3284,0.3265,0.3236,0.3216,0.3187,0.3157,0.3128,0.3099,0.3069,0.304,0.3011,0.2981,0.2972,0.2962,0.2942,0.2933,0.2913,0.2894,0.2874,0.2864,0.2845,0.2835,0.2835,0.2864,0.2942,0.304,0.3187,0.3412,0.3705,0.4066,0.4458,0.4868,0.5269,0.5572,0.5787,0.6002,0.6198,0.6334,0.6452,0.6549,0.6637,0.6716,0.6774,0.6813,0.6833,0.6833,0.6823,0.6794,0.6764,0.6716,0.6657,0.6589,0.651,0.6422,0.6315,0.6188,0.6061,0.5914,0.5767,0.5621,0.5484,0.5347,0.523,0.5132,0.5034,0.4936,0.4858,0.479,0.4721,0.4663,0.4614,0.4565,0.4516,0.4467,0.4418,0.4379,0.434,0.4301,0.4262,0.4223,0.4184,0.4145,0.4106,0.4076,0.4037,0.3998,0.3969,0.3949,0.392,0.389,0.3861,0.3832,0.3802,0.3773,0.3744,0.3724,0.3695,0.3676,0.3656,0.3646,0.3636,0.3617,0.3607,0.3578,0.3558,0.3539,0.3529,0.3539,0.3588,0.3685,0.3832,0.4037,0.4252,0.4477,0.476,0.5064,0.5367,0.566,0.5924,0.6158,0.6354,0.652,0.6647,0.6755,0.6813,0.6852,0.6882,0.6901,0.6911,0.6901,0.6892,0.6852,0.6813,0.6755,0.6686,0.6598,0.65,0.6393,0.6285,0.6168,0.6031,0.5885,0.5738,0.5591,0.5454,0.5318,0.5191,0.5073,0.4966,0.4878,0.4809,0.4741,0.4672,0.4614,0.4555,0.4506,0.4458,0.4418,0.437,0.4321,0.4282,0.4233,0.4203,0.4174,0.4135,0.4096,0.4057,0.4027,0.3988,0.3949,0.392,0.389,0.3861,0.3842,0.3822,0.3802,0.3783,0.3754,0.3724,0.3705,0.3676,0.3656,0.3627,0.3607,0.3588,0.3558,0.3539,0.3519,0.3509,0.35,0.349,0.35,0.3529,0.3607,0.3734,0.391,0.4135,0.4399,0.4702,0.4966,0.521,0.5484,0.5738,0.5973,0.6178,0.6354,0.6491,0.6608,0.6696,0.6764,0.6804,0.6823,0.6823,0.6813,0.6794,0.6784,0.6764,0.6755,0.6745,0.6735,0.6725,0.6706,0.6676,0.6637,0.6589,0.654,0.6481,0.6412,0.6344,0.6276,0.6198,0.6119,0.6031,0.5943,0.5865,0.5797,0.5738,0.5679,0.5631,0.5572,0.5513,0.5454,0.5386,0.5318,0.5249,0.5171,0.5093,0.5015,0.4946,0.4888,0.4829,0.477,0.4712,0.4653,0.4585,0.4526,0.4458,0.4379,0.4301,0.4223,0.4135,0.4057,0.3978,0.391,0.3842,0.3763,0.3676,0.3597,0.3519,0.3431,0.3353,0.3265,0.3187,0.3118,0.3069,0.304,0.303,0.304,0.3099,0.3216,0.3382,0.3597,0.3851,0.4115,0.4399,0.4663,0.4907,0.5103,0.5269,0.5474,0.5699,0.5865,0.5992,0.609,0.6149,0.6198,0.6217,0.6227,0.6217,0.6188,0.6149,0.61,0.6031,0.5953,0.5846,0.5728,0.5601,0.5454,0.5288,0.5122,0.4946,0.478,0.4643,0.4516,0.4379,0.4262,0.4145,0.4047,0.3959,0.3881,0.3812,0.3754,0.3685,0.3636,0.3597,0.3558,0.3519,0.347,0.3421,0.3382,0.3353,0.3314,0.3275,0.3245,0.3206,0.3167,0.3138,0.3118,0.3089,0.306,0.303,0.3001,0.2962,0.2933,0.2903,0.2874,0.2854,0.2845,0.2825,0.2815,0.2806,0.2786,0.2766,0.2737,0.2708,0.2678,0.2659,0.2659,0.2678,0.2737,0.2845,0.2991,0.3177,0.3451,0.3802,0.4223,0.4682,0.5181,0.567,0.6149,0.6589,0.6989,0.7341,0.7634,0.785,0.8006,0.8152,0.828,0.8368,0.8436,0.8475,0.8475,0.8456,0.8407,0.8328,0.824,0.8133,0.8006,0.7869,0.7713,0.7527,0.7331,0.7116,0.6892,0.6657,0.6412,0.6178,0.5934,0.5709,0.5513,0.5327,0.5142,0.4956,0.478,0.4604,0.4448,0.4291,0.4145,0.3998,0.3851,0.3715,0.3597,0.35,0.3392,0.3284,0.3177,0.3069,0.2972,0.2874,0.2776,0.2688,0.26,0.2522,0.2444,0.2395,0.2356,0.2307,0.2248,0.2199,0.216,0.2111,0.2072,0.2043,0.2004,0.1984,0.1955,0.1945,0.1945,0.1936,0.1916,0.1896,0.1877,0.1887,0.1936,0.2024,0.217,0.2375,0.2649,0.2981,0.3304,0.3636,0.3998,0.4379,0.4751,0.5083,0.5376,0.5631,0.5836,0.6022,0.6158,0.6266,0.6344,0.6383,0.6412,0.6422,0.6432,0.6412,0.6393,0.6344,0.6285,0.6207,0.61,0.5982,0.5846,0.5699,0.5562,0.5396,0.523,0.5044,0.4878,0.4712,0.4555,0.4409,0.4282,0.4164,0.4066,0.3988,0.393,0.3871,0.3812,0.3754,0.3705,0.3656,0.3607,0.3568,0.3519,0.348,0.3431,0.3392,0.3363,0.3343,0.3304,0.3275,0.3236,0.3206,0.3167,0.3128,0.3099,0.3069,0.304,0.3011,0.3001,0.2991,0.2972,0.2952,0.2933,0.2913,0.2894,0.2864,0.2845,0.2815,0.2786,0.2766,0.2747,0.2747,0.2766,0.2806,0.2884,0.3011,0.3206,0.347,0.3793,0.4164,0.4565,0.4966,0.5357,0.5679,0.5953,0.6217,0.6461,0.6667,0.6843,0.6989,0.7106,0.7194,0.7087,0.6862,0.6745,0.6686,0.6637,0.6608,0.6569,0.652,0.6461,0.6393,0.6315,0.6217,0.611,0.5992,0.5865,0.5728,0.5601,0.5484,0.5357,0.523,0.5122,0.5015,0.4927,0.4839,0.477,0.4712,0.4653,0.4594,0.4546,0.4506,0.4467,0.4418,0.4379,0.434,0.4301,0.4262,0.4223,0.4184,0.4145,0.4106,0.4076,0.4047,0.4027,0.3998,0.3969,0.3949,0.392,0.389,0.3861,0.3832,0.3802,0.3773,0.3754,0.3734,0.3715,0.3695,0.3676,0.3656,0.3636,0.3617,0.3597,0.3568,0.3548,0.3548,0.3568,0.3636,0.3724,0.3842,0.4018,0.4242,0.4506,0.479,0.5083,0.5367,0.5631,0.5855,0.6061,0.6227,0.6354,0.6432,0.651,0.6569,0.6618,0.6667,0.6706,0.6764,0.6823,0.6892,0.697,0.7048,0.7106,0.7146,0.7146,0.7136,0.7097,0.7019,0.6921,0.6804,0.6676,0.653,0.6383,0.6227,0.607,0.5934,0.5806,0.5679,0.5552,0.5435,0.5327,0.524,0.5152,0.5073,0.5005,0.4946,0.4897,0.4858,0.4819,0.479,0.4751,0.4721,0.4682,0.4653,0.4604,0.4555,0.4506,0.4448,0.4379,0.4311,0.4242,0.4184,0.4106,0.4027,0.3949,0.3871,0.3793,0.3715,0.3636,0.3558,0.348,0.3412,0.3333,0.3275,0.3226,0.3177,0.3118,0.3069,0.304,0.303,0.305,0.3128,0.3245,0.3421,0.3646,0.3861,0.4076,0.433,0.4585,0.4819,0.5044,0.523,0.5386,0.5513,0.5621,0.5699,0.5767,0.5816,0.5846,0.5855,0.5865,0.5865,0.5846,0.5826,0.5787,0.5748,0.5689,0.5611,0.5533,0.5435,0.5347,0.5249,0.5132,0.5015,0.4888,0.477,0.4653,0.4555,0.4458,0.437,0.4291,0.4233,0.4174,0.4135,0.4106,0.4066,0.4037,0.3998,0.3959,0.392,0.3881,0.3851,0.3822,0.3793,0.3763,0.3744,0.3724,0.3695,0.3676,0.3646,0.3627,0.3597,0.3578,0.3548,0.3519,0.349,0.347,0.3451,0.3451,0.3451,0.347,0.3509,0.3558,0.3607,0.3676,0.3744,0.3802,0.3861,0.392,0.3978,0.4027,0.4086,0.4174,0.4291,0.4458,0.4672,0.4927,0.523,0.5542,0.5855,0.6149,0.6422,0.6618,0.6774,0.6911,0.7028,0.7126,0.7185,0.7224,0.7243,0.7243,0.7224,0.7194,0.7155,0.7097,0.7028,0.695,0.6852,0.6784,0.6696,0.6569,0.6403,0.6217,0.6012,0.5787,0.5562,0.5327,0.5122,0.4946,0.4751,0.4565,0.4389,0.4223,0.4066,0.393,0.3812,0.3695,0.3597,0.35,0.3412,0.3333,0.3265,0.3196,0.3128,0.306,0.3001,0.2933,0.2874,0.2825,0.2766,0.2718,0.2659,0.263,0.261,0.2581,0.2551,0.2512,0.2483,0.2454,0.2424,0.2395,0.2375,0.2366,0.2346,0.2326,0.2317,0.2317,0.2307,0.2287,0.2268,0.2258,0.2238,0.2229,0.2238,0.2287,0.2366,0.2493,0.2649,0.2845,0.3089,0.3392,0.3715,0.4047,0.437,0.4672,0.4936,0.5161,0.5357,0.5513,0.5631,0.5718,0.5767,0.5826,0.5865,0.5885,0.5894,0.5885,0.5865,0.5836,0.5787,0.5728,0.564,0.5562,0.5464,0.5347,0.522,0.5083,0.4936,0.478,0.4633,0.4487,0.434,0.4213,0.4106,0.3998,0.392,0.3861,0.3802,0.3744,0.3685,0.3636,0.3588,0.3529,0.348,0.3441,0.3392,0.3343,0.3314,0.3284,0.3245,0.3206,0.3167,0.3128,0.3089,0.306,0.302,0.2991,0.2962,0.2933,0.2903,0.2884,0.2864,0.2845,0.2815,0.2796,0.2776,0.2747,0.2727,0.2698,0.2669,0.2639,0.262,0.261,0.26,0.259,0.2581,0.26,0.2649,0.2737,0.2874,0.3069,0.3314,0.3597,0.391,0.4223,0.4497,0.4731,0.4976,0.5191,0.5386,0.5542,0.5679,0.5787,0.5865,0.5934,0.5973,0.6002,0.6012,0.5992,0.5973,0.5943,0.5904,0.5865,0.5826,0.5797,0.5767,0.5748,0.5728,0.5709,0.5679,0.565,0.5621,0.5572,0.5523,0.5474,0.5415,0.5357,0.5308,0.5259,0.521,0.5161,0.5112,0.5064,0.5005,0.4927,0.4829,0.4721,0.4604,0.4487,0.436,0.4233,0.4115,0.3998,0.389,0.3802,0.3724,0.3656,0.3578,0.3519,0.346,0.3402,0.3343,0.3284,0.3236,0.3177,0.3128,0.3069,0.303,0.2991,0.2942,0.2894,0.2835,0.2766,0.2708,0.2649,0.259,0.2542,0.2512,0.2502,0.2522,0.2581,0.2688,0.2845,0.306,0.3304,0.3568,0.3842,0.4115,0.436,0.4575,0.477,0.4927,0.5044,0.5132,0.522,0.5288,0.5337,0.5376,0.5415,0.5435,0.5445,0.5445,0.5425,0.5406,0.5376,0.5337,0.5279,0.522,0.5132,0.5034,0.4927,0.4809,0.4682,0.4546,0.4546,0.4624,0.4594,0.4546,0.4487,0.4418,0.434,0.4272,0.4213,0.4154,0.4106,0.4066,0.4027,0.3988,0.3949,0.392,0.39,0.3871,0.3842,0.3802,0.3773,0.3734,0.3695,0.3666,0.3627,0.3597,0.3568,0.3539,0.3519,0.35,0.348,0.346,0.3431,0.3412,0.3392,0.3382,0.3363,0.3343,0.3324,0.3294,0.3284,0.3275,0.3265,0.3236,0.3216,0.3216,0.3236,0.3294,0.3402,0.3568,0.3783,0.4047,0.435,0.4643,0.4917,0.522,0.5513,0.5787,0.6031,0.6237,0.6403,0.6549,0.6667,0.6755,0.6833,0.6882,0.6901,0.6921,0.6931,0.6921,0.6892,0.6862,0.6813,0.6755,0.6676,0.6589,0.6471,0.6354,0.6227,0.61,0.5963,0.5806,0.566,0.5503,0.5367,0.523,0.5103,0.4995,0.4897,0.4819,0.476,0.4702,0.4643,0.4585,0.4536,0.4477,0.4418,0.437,0.4321,0.4272,0.4213,0.4164,0.4125,0.4086,0.4066,0.4037,0.3998,0.3959,0.392,0.3881,0.3842,0.3812,0.3773,0.3734,0.3695,0.3666,0.3646,0.3617,0.3597,0.3588,0.3607,0.3656,0.3734,0.3832,0.3939,0.4057,0.4174,0.4282,0.4389,0.4487,0.4614,0.477,0.4976,0.522,0.5503,0.5806,0.6119,0.6412,0.6667,0.6872,0.7019,0.7106,0.7165,0.7204,0.7214,0.7194,0.7155,0.7097,0.7028,0.696,0.6882,0.6804,0.6716,0.6637,0.6569,0.6481,0.6403,0.6305,0.6207,0.609,0.5963,0.5816,0.567,0.5523,0.5367,0.524,0.5112,0.4985,0.4858,0.4741,0.4624,0.4516,0.4409,0.4311,0.4223,0.4145,0.4057,0.3988,0.393,0.3861,0.3783,0.3705,0.3636,0.3568,0.35,0.3441,0.3382,0.3324,0.3275,0.3216,0.3187,0.3157,0.3128,0.3089,0.306,0.303,0.3001,0.2972,0.2942,0.2923,0.2894,0.2874,0.2874,0.2874,0.2874,0.2864,0.2854,0.2845,0.2845,0.2845,0.2874,0.2942,0.306,0.3236,0.346,0.3695,0.3939,0.4223,0.4536,0.4839,0.5112,0.5367,0.5582,0.5767,0.5914,0.6041,0.6139,0.6198,0.6246,0.6285,0.6315,0.6344,0.6354,0.6354,0.6334,0.6305,0.6266,0.6207,0.6139,0.6051,0.5963,0.5865,0.5758,0.5631,0.5503,0.5367,0.524,0.5112,0.4985,0.4878,0.478,0.4682,0.4614,0.4565,0.4506,0.4458,0.437,0.4272,0.4203,0.4135,0.4076,0.4018,0.3959,0.39,0.3851,0.3802,0.3773,0.3724,0.3685,0.3646,0.3597,0.3558,0.3519,0.347,0.3431,0.3392,0.3353,0.3333,0.3314,0.3284,0.3255,0.3216,0.3187,0.3148,0.3118,0.3079,0.305,0.3011,0.2981,0.2952,0.2942,0.2962,0.2991,0.306,0.3177,0.3353,0.3578,0.3851,0.4154,0.4477,0.479,0.5083,0.5318,0.5503,0.5689,0.5836,0.5963,0.607,0.6149,0.6207,0.6256,0.6276,0.6285,0.6285,0.6266,0.6237,0.6198,0.6139,0.607,0.5992,0.5894,0.5787,0.567,0.5533,0.5396,0.5249,0.5103,0.4966,0.4858,0.4741,0.4633,0.4526,0.4438,0.435,0.4282,0.4213,0.4145,0.4086,0.4018,0.3949,0.3881,0.3822,0.3744,0.3666,0.3597,0.3548,0.3519,0.3529,0.3568,0.3627,0.3705,0.3793,0.3861,0.392,0.3959,0.3978,0.3978,0.3949,0.39,0.3842,0.3763,0.3685,0.3597,0.3509,0.3441,0.3382,0.3333,0.3275,0.3226,0.3187,0.3157,0.3148,0.3148,0.3187,0.3255,0.3372,0.3548,0.3734,0.3939,0.4203,0.4506,0.4809,0.5103,0.5367,0.5591,0.5777,0.5924,0.6031,0.611,0.6158,0.6188,0.6188,0.6178,0.6158,0.6119,0.607,0.6002,0.5934,0.5846,0.5758,0.565,0.5533,0.5415,0.5298,0.5161,0.5005,0.4839,0.4672,0.4506,0.434,0.4184,0.4037,0.391,0.3793,0.3705,0.3646,0.3578,0.3509,0.3451,0.3402,0.3363,0.3324,0.3284,0.3245,0.3196,0.3157,0.3128,0.3099,0.3089,0.3069,0.305,0.302,0.3001,0.2972,0.2952,0.2923,0.2903,0.2884,0.2864,0.2854,0.2854,0.2845,0.2835,0.2815,0.2796,0.2786,0.2776,0.2757,0.2737,0.2727,0.2708,0.2688,0.2688,0.2698,0.2727,0.2786,0.2894,0.305,0.3265,0.3519,0.3802,0.4106,0.4409,0.4702,0.4936,0.5142,0.5337,0.5523,0.567,0.5797,0.5904,0.5992,0.6061,0.6119,0.6158,0.6188,0.6207,0.6207,0.6198,0.6188,0.6158,0.6129,0.607,0.6002,0.5924,0.5836,0.5728,0.5611,0.5484,0.5376,0.5269,0.5152,0.5044,0.4936,0.4839,0.4751,0.4682,0.4624,0.4565,0.4516,0.4477,0.4438,0.4409,0.4389,0.436,0.4321,0.4272,0.4233,0.4194,0.4154,0.4125,0.4096,0.4145,0.4242,0.4272,0.4272,0.4252,0.4213,0.4184,0.4145,0.4115,0.4076,0.4037,0.3998,0.3959,0.393,0.389,0.3861,0.3851,0.3822,0.3793,0.3754,0.3724,0.3695,0.3685,0.3705,0.3763,0.3881,0.4066,0.4282,0.4536,0.4868,0.5249,0.565,0.6051,0.6422,0.6755,0.7048,0.7292,0.7498,0.7654,0.7791,0.7879,0.7937,0.7986,0.8035,0.8074,0.8094,0.8104,0.8094,0.8074,0.8025,0.7967,0.7889,0.7801,0.7693,0.7576,0.7429,0.7263,0.7087,0.6911,0.6725,0.6559,0.6383,0.6227,0.609,0.5963,0.5865,0.5777,0.5699,0.5631,0.5552,0.5474,0.5406,0.5337,0.5279,0.521,0.5142,0.5073,0.5015,0.4966,0.4907,0.4839,0.478,0.4712,0.4643,0.4594,0.4555,0.4516,0.4458,0.4409,0.435,0.4301,0.4272,0.4223,0.4184,0.4154,0.4106,0.4066,0.4018,0.3969,0.393,0.389,0.3851,0.3822,0.3802,0.3793,0.3812,0.3881,0.3998,0.4194,0.4458,0.478,0.5142,0.5523,0.5904,0.6217,0.6491,0.6755,0.6999,0.7204,0.738,0.7527,0.7644,0.7732,0.7801,0.784,0.7859,0.7859,0.785,0.782,0.7791,0.7752,0.7703,0.7634,0.7546,0.7449,0.7322,0.7175,0.7009,0.6843,0.6676,0.653,0.6373,0.6217,0.607,0.5924,0.5797,0.5689,0.5591,0.5513,0.5435,0.5357,0.5298,0.524,0.5191,0.5132,0.5064,0.5005,0.4946,0.4888,0.4829,0.476,0.4702,0.4643,0.4585,0.4546,0.4506,0.4467,0.4418,0.436,0.4311,0.4262,0.4223,0.4184,0.4145,0.4106,0.4066,0.4018,0.3988,0.3959,0.392,0.389,0.3851,0.3822,0.3783,0.3754,0.3734,0.3744,0.3793,0.39,0.4047,0.4242,0.4506,0.4839,0.52,0.5582,0.5953,0.6295,0.6608,0.6862,0.7077,0.7253,0.739,0.7488,0.7556,0.7625,0.7683,0.7732,0.7762,0.7781,0.7791,0.7771,0.7752,0.7703,0.7644,0.7566,0.7478,0.7361,0.7224,0.7067,0.6892,0.6706,0.651,0.6324,0.6158,0.5992,0.5855,0.5728,0.564,0.5552,0.5464,0.5386,0.5308,0.523,0.5152,0.5083,0.5015,0.4936,0.4878,0.4809,0.476,0.4721,0.4672,0.4624,0.4575,0.4526,0.4467,0.4409,0.435,0.4291,0.4233,0.4184,0.4125,0.4086,0.4047,0.4008,0.3959,0.3617,0.3148,0.2884,0.2727,0.263,0.2542,0.2473,0.2405,0.2366,0.2336,0.2307,0.2307,0.2336,0.2424,0.259,0.2825,0.3138,0.35,0.39,0.4311,0.4712,0.5044,0.5318,0.5582,0.5816,0.6012,0.6168,0.6295,0.6383,0.6461,0.651,0.654,0.6559,0.6559,0.654,0.652,0.6471,0.6412,0.6334,0.6227,0.61,0.5953,0.5787,0.5611,0.5425,0.523,0.5054,0.4897,0.4731,0.4575,0.4418,0.4291,0.4164,0.4047,0.3949,0.3861,0.3783,0.3705,0.3636,0.3568,0.35,0.3431,0.3363,0.3304,0.3236,0.3177,0.3118,0.306,0.2991,0.2933,0.2864,0.2815,0.2776,0.2737,0.2688,0.2639,0.259,0.2532,0.2483,0.2434,0.2385,0.2336,0.2297,0.2268,0.2248,0.2219,0.218,0.2141,0.2092,0.2033,0.1994,0.1955,0.1945,0.1975,0.2053,0.218,0.2356,0.262,0.2962,0.3363,0.3783,0.4203,0.4614,0.4985,0.5327,0.5601,0.5836,0.6031,0.6178,0.6276,0.6373,0.6442,0.651,0.6549,0.6569,0.6579,0.6579,0.6549,0.65,0.6442,0.6364,0.6285,0.6178,0.6051,0.5894,0.5718,0.5533,0.5337,0.5142,0.4946,0.476,0.4585,0.4428,0.4291,0.4184,0.4076,0.3978,0.389,0.3812,0.3724,0.3656,0.3578,0.3509,0.3451,0.3382,0.3324,0.3284,0.3226,0.3167,0.3108,0.304,0.2972,0.2913,0.2854,0.2806,0.2757,0.2718,0.2678,0.2649,0.262,0.2571,0.2522,0.2483,0.2434,0.2385,0.2346,0.2317,0.2287,0.2268,0.2238,0.2219,0.2219,0.2199,0.219,0.2219,0.2287,0.2424,0.2639,0.2933,0.3314,0.3744,0.4194,0.4653,0.5044,0.5376,0.5709,0.6012,0.6276,0.651,0.6696,0.6862,0.6999,0.7116,0.7204,0.7273,0.7302,0.7312,0.7322,0.7312,0.7302,0.7263,0.7214,0.7155,0.7067,0.696,0.6823,0.6667,0.6491,0.6324,0.6158,0.5973,0.5797,0.5631,0.5474,0.5327,0.52,0.5083,0.4985,0.4888,0.48,0.4731,0.4672,0.4614,0.4546,0.4467,0.4389,0.4321,0.4252,0.4194,0.4125,0.4057,0.3998,0.3939,0.389,0.3851,0.3812,0.3754,0.3695,0.3636,0.3588,0.3529,0.348,0.3421,0.3372,0.3304,0.3255,0.3216,0.3167,0.3128,0.3089,0.305,0.3001,0.2962,0.2933,0.2933,0.2962,0.3167,0.35,0.3773,0.4047,0.437,0.4731,0.5112,0.5484,0.5846,0.6178,0.6491,0.6794,0.7097,0.739,0.7634,0.785,0.8084,0.8309,0.8504,0.8651,0.8739,0.8778,0.8788,0.8759,0.871,0.8661,0.8602,0.8534,0.8456,0.8358,0.8221,0.8055,0.785,0.7625,0.737,0.7097,0.6833,0.6589,0.6344,0.6139,0.5963,0.5777,0.5591,0.5406,0.522,0.5054,0.4878,0.4721,0.4565,0.4418,0.4272,0.4125,0.4008,0.391,0.3793,0.3676,0.3558,0.3451,0.3353,0.3255,0.3157,0.306,0.2962,0.2884,0.2825,0.2776,0.2718,0.2649,0.2581,0.2522,0.2463,0.2405,0.2346,0.2297,0.2248,0.2199,0.217,0.215,0.2141,0.2141,0.217,0.2248,0.2395,0.261,0.2903,0.3255,0.3656,0.4086,0.4526,0.4888,0.521,0.5533,0.5846,0.611,0.6344,0.6549,0.6716,0.6852,0.697,0.7048,0.7116,0.7155,0.7175,0.7194,0.7204,0.7194,0.7165,0.7106,0.7038,0.695,0.6833,0.6686,0.653,0.6364,0.6207,0.6061,0.5904,0.5748,0.5591,0.5454,0.5337,0.523,0.5132,0.5054,0.4976,0.4907,0.4839,0.478,0.4721,0.4663,0.4604,0.4546,0.4477,0.4418,0.437,0.4311,0.4252,0.4194,0.4135,0.4086,0.4047,0.4008,0.3969,0.393,0.389,0.3851,0.3793,0.3734,0.3685,0.3636,0.3597,0.3578,0.3558,0.3529,0.349,0.3451,0.3412,0.3363,0.3314,0.3284,0.3265,0.3284,0.3343,0.348,0.3646,0.3871,0.4174,0.4555,0.4966,0.5396,0.5816,0.6217,0.6569,0.6862,0.7116,0.7331,0.7478,0.7576,0.7674,0.7752,0.781,0.7859,0.7889,0.7898,0.7898,0.7879,0.784,0.7781,0.7703,0.7605,0.7488,0.7361,0.7204,0.7028,0.6843,0.6647,0.6452,0.6246,0.6051,0.5875,0.5709,0.5572,0.5464,0.5357,0.5249,0.5161,0.5073,0.4985,0.4897,0.4809,0.4731,0.4663,0.4575,0.4497,0.4428,0.437,0.4301,0.4233,0.4154,0.4086,0.4018,0.3949,0.3881,0.3822,0.3754,0.3695,0.3656,0.3627,0.3578,0.3529,0.347,0.3412,0.3363,0.3304,0.3255,0.3206,0.3167,0.3108,0.306,0.303,0.3011,0.2991,0.2991,0.303,0.3128,0.3304,0.3548,0.3871,0.4242,0.4653,0.5073,0.5425,0.5738,0.6051,0.6354,0.6608,0.6598,0.6422,0.6383,0.6383,0.6412,0.6432,0.6461,0.6471,0.6461,0.6432,0.6403,0.6364,0.6305,0.6237,0.6158,0.6061,0.5953,0.5836,0.5699,0.5552,0.5415,0.5279,0.5142,0.4995,0.4868,0.4751,0.4643,0.4546,0.4467,0.4389,0.433,0.4262,0.4213,0.4164,0.4106,0.4047,0.3988,0.393,0.3881,0.3832,0.3783,0.3734,0.3685,0.3636,0.3588,0.3548,0.3509,0.347,0.3421,0.3382,0.3343,0.3304,0.3275,0.3245,0.3216,0.3187,0.3148,0.3128,0.3099,0.3069,0.303,0.3001,0.2962,0.2923,0.2894,0.2874,0.2854,0.2864,0.2913,0.302,0.3148,0.3324,0.3558,0.3842,0.4164,0.4487,0.4809,0.5103,0.5367,0.5591,0.5787,0.5943,0.6051,0.6129,0.6207,0.6266,0.6324,0.6354,0.6373,0.6383,0.6383,0.6364,0.6334,0.6295,0.6227,0.6158,0.607,0.5973,0.5855,0.5728,0.5582,0.5425,0.5269,0.5112,0.4956,0.48,0.4663,0.4555,0.4467,0.4379,0.4301,0.4233,0.4164,0.4106,0.4047,0.3998,0.3949,0.39,0.3842,0.3793,0.3754,0.3715,0.3666,0.3627,0.3578,0.3529,0.348,0.3431,0.3382,0.3343],"ecg":[0.2754,0.2949,0.2656,0.2207,0.1856,0.1699,0.166,0.1602,0.1562,0.1602,0.1562,0.1602,0.1602,0.1602,0.166,0.2148,0.3398,0.4551,0.5254,0.4004,0.0508,0.0254,0.1406,0.1699,0.1856,0.1894,0.2012,0.2012,0.2051,0.2051,0.2148,0.2148,0.2246,0.2246,0.2402,0.2344,0.2461,0.25,0.2559,0.2598,0.2754,0.2754,0.2852,0.291,0.291,0.2852,0.2793,0.2656,0.2461,0.2246,0.2012,0.1797,0.166,0.166,0.1758,0.1894,0.2051,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2402,0.2461,0.2402,0.25,0.2559,0.25,0.2461,0.2402,0.2344,0.2559,0.2949,0.3106,0.3106,0.3496,0.375,0.3848,0.3555,0.3359,0.2852,0.3106,0.2852,0.2402,0.2012,0.1856,0.1797,0.1758,0.166,0.166,0.1602,0.166,0.166,0.166,0.1699,0.1953,0.2793,0.4199,0.4941,0.5293,0.2148,0.0449,0.1406,0.1699,0.1953,0.2051,0.2051,0.2051,0.2207,0.2207,0.2305,0.2246,0.2305,0.2402,0.2461,0.2461,0.2559,0.2598,0.2695,0.2754,0.2754,0.2793,0.2793,0.2949,0.3008,0.3047,0.3008,0.2852,0.2695,0.25,0.2246,0.2051,0.1797,0.1699,0.166,0.1856,0.2012,0.2109,0.2246,0.2305,0.2305,0.2305,0.2344,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2402,0.2402,0.2402,0.2402,0.2402,0.2656,0.2949,0.3047,0.3106,0.3496,0.375,0.3809,0.3496,0.3301,0.2852,0.2949,0.2695,0.2246,0.1894,0.1797,0.1758,0.1602,0.1504,0.1562,0.1504,0.1562,0.1602,0.1504,0.1602,0.1758,0.2695,0.4043,0.4941,0.5254,0.1562,0.0352,0.1348,0.1504,0.1699,0.1758,0.1856,0.1856,0.1894,0.1894,0.1953,0.2012,0.2051,0.2109,0.2109,0.2148,0.2148,0.2305,0.2305,0.2402,0.25,0.2559,0.2559,0.2598,0.2656,0.2695,0.2559,0.2461,0.2207,0.2109,0.1856,0.1699,0.1504,0.1504,0.1504,0.166,0.1797,0.1953,0.2051,0.2051,0.2148,0.2109,0.2207,0.2148,0.2207,0.2148,0.2246,0.2246,0.2246,0.2246,0.2305,0.2246,0.2305,0.2305,0.2559,0.2852,0.2949,0.291,0.3398,0.3711,0.3652,0.3301,0.3106,0.2695,0.2852,0.2656,0.2207,0.1797,0.166,0.1699,0.1602,0.1504,0.1445,0.1445,0.1406,0.1445,0.1504,0.1562,0.1758,0.2754,0.4043,0.5195,0.5703,0.2051,0.0898,0.1758,0.1602,0.1699,0.1758,0.166,0.1758,0.1797,0.1758,0.1894,0.1953,0.2012,0.2109,0.2051,0.2148,0.2148,0.2305,0.2305,0.2402,0.2344,0.25,0.2559,0.25,0.2559,0.2559,0.2461,0.2305,0.2148,0.1856,0.1602,0.1504,0.1348,0.1348,0.1406,0.1504,0.1699,0.1797,0.1953,0.2051,0.2109,0.2051,0.2207,0.2207,0.2246,0.2207,0.2207,0.2305,0.2305,0.2246,0.2305,0.2305,0.2305,0.2344,0.2656,0.3008,0.3008,0.3144,0.3496,0.3711,0.3555,0.3301,0.2852,0.2754,0.2949,0.2559,0.2051,0.1797,0.1699,0.166,0.1562,0.1562,0.1504,0.1562,0.1562,0.1602,0.1562,0.1602,0.2012,0.3242,0.4551,0.5957,0.4551,0.1152,0.0996,0.1758,0.1602,0.166,0.1699,0.166,0.1699,0.1797,0.1856,0.1797,0.1758,0.1894,0.1953,0.2012,0.2051,0.2051,0.2148,0.2246,0.2305,0.2305,0.2402,0.25,0.2559,0.2559,0.25,0.2305,0.2109,0.1894,0.166,0.1562,0.1348,0.125,0.1211,0.1348,0.1602,0.1758,0.1856,0.2051,0.2051,0.2207,0.2246,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2344,0.2402,0.2402,0.2461,0.2402,0.2559,0.2793,0.3047,0.3008,0.3359,0.3652,0.375,0.3496,0.3301,0.2793,0.2754,0.3008,0.2559,0.2051,0.1797,0.166,0.166,0.1602,0.1602,0.1602,0.1602,0.166,0.1602,0.166,0.1602,0.2246,0.3652,0.4707,0.5352,0.3359,0.041,0.0996,0.1445,0.1758,0.1856,0.1953,0.1894,0.2012,0.2051,0.2109,0.2109,0.2148,0.2207,0.2305,0.2344,0.2402,0.25,0.2559,0.2656,0.2695,0.2754,0.2754,0.2852,0.2852,0.291,0.2793,0.2754,0.2598,0.2461,0.2246,0.2012,0.1797,0.166,0.1699,0.1758,0.1797,0.1953,0.2051,0.2109,0.2109,0.2207,0.2109,0.2148,0.2207,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.25,0.2852,0.3008,0.3047,0.3496,0.375,0.3848,0.3457,0.3106,0.2754,0.2949,0.2754,0.2305,0.1953,0.1758,0.166,0.166,0.1602,0.1562,0.1602,0.1504,0.1602,0.1602,0.1602,0.1856,0.291,0.4199,0.5,0.5254,0.1504,0.0352,0.1309,0.1445,0.1797,0.1856,0.1894,0.1953,0.2012,0.2051,0.2109,0.2148,0.2207,0.2246,0.2305,0.2305,0.2344,0.25,0.2559,0.2598,0.2598,0.2754,0.2754,0.2852,0.291,0.291,0.2754,0.2656,0.2461,0.2305,0.2109,0.1894,0.166,0.1699,0.1699,0.1797,0.1856,0.2051,0.2109,0.2148,0.2207,0.2148,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2344,0.2402,0.2402,0.2344,0.2461,0.2559,0.2949,0.3106,0.3047,0.3398,0.3809,0.3848,0.3496,0.3242,0.2793,0.3008,0.2793,0.2402,0.1953,0.1797,0.166,0.1602,0.1602,0.1602,0.1504,0.1602,0.1602,0.166,0.1602,0.1758,0.2402,0.3848,0.4746,0.5156,0.2598,0.0254,0.1113,0.1562,0.1797,0.1953,0.1953,0.1953,0.2051,0.2051,0.2109,0.2148,0.2207,0.2148,0.2246,0.2246,0.2344,0.2344,0.2461,0.25,0.2559,0.2598,0.2754,0.2754,0.2852,0.2793,0.2754,0.2656,0.2559,0.2344,0.2109,0.1856,0.1699,0.1602,0.166,0.1758,0.1797,0.2012,0.2051,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2402,0.2344,0.2461,0.2402,0.2344,0.2402,0.2461,0.25,0.2656,0.2949,0.3106,0.3144,0.3496,0.3809,0.3809,0.3555,0.3301,0.2949,0.3106,0.291,0.2402,0.2012,0.1797,0.1797,0.1699,0.1699,0.1602,0.1602,0.1602,0.1562,0.1562,0.1602,0.1758,0.2559,0.3945,0.4902,0.5391,0.2246,0.0547,0.1504,0.1699,0.1856,0.1894,0.1856,0.1894,0.1953,0.2051,0.2051,0.2109,0.2109,0.2148,0.2207,0.2305,0.2305,0.2344,0.2344,0.25,0.2559,0.2598,0.2656,0.2559,0.2754,0.2656,0.2559,0.25,0.2305,0.2109,0.1856,0.166,0.1562,0.1445,0.1562,0.1602,0.1797,0.1953,0.2148,0.2109,0.2207,0.2207,0.2148,0.2148,0.2246,0.2207,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.25,0.291,0.2949,0.3008,0.3457,0.3711,0.375,0.3457,0.3242,0.2852,0.3008,0.2754,0.2402,0.2012,0.1797,0.1758,0.1758,0.1602,0.1602,0.166,0.166,0.166,0.1699,0.1758,0.1699,0.2793,0.4258,0.5508,0.5898,0.2051,0.0996,0.1894,0.1758,0.1953,0.1894,0.1894,0.1894,0.2012,0.1953,0.2012,0.2012,0.2051,0.2109,0.2148,0.2246,0.2305,0.2305,0.2402,0.25,0.2559,0.2461,0.2559,0.2656,0.2656,0.2695,0.25,0.2305,0.2109,0.1894,0.166,0.1445,0.1348,0.1348,0.1445,0.1758,0.1856,0.2012,0.2148,0.2246,0.2305,0.2305,0.2246,0.2305,0.2402,0.2305,0.2305,0.2402,0.2402,0.2461,0.2461,0.2402,0.2559,0.2793,0.3008,0.2949,0.3301,0.3652,0.3711,0.3496,0.3301,0.2852,0.3008,0.2754,0.2344,0.1894,0.1758,0.166,0.1602,0.1562,0.1562,0.1562,0.1602,0.1562,0.1602,0.1602,0.1699,0.2461,0.3906,0.5156,0.584,0.3047,0.0859,0.166,0.1602,0.1758,0.1797,0.1797,0.1856,0.1856,0.1894,0.2012,0.2051,0.2051,0.2148,0.2207,0.2305,0.2344,0.2402,0.2402,0.25,0.2559,0.2559,0.2598,0.2754,0.2754,0.2754,0.2695,0.2559,0.2402,0.2207,0.2012,0.1856,0.166,0.1602,0.1602,0.1797,0.1953,0.2148,0.2246,0.2344,0.2402,0.2402,0.2402,0.2344,0.2402,0.2344,0.2461,0.2402,0.2461,0.2461,0.2559,0.2559,0.2598,0.291,0.3242,0.3301,0.3457,0.3809,0.3945,0.3711,0.3496,0.3047,0.2949,0.3106,0.2754,0.2246,0.1953,0.1894,0.1797,0.1797,0.1797,0.1699,0.1758,0.1797,0.1758,0.1797,0.1856,0.2344,0.3555,0.4707,0.5391,0.4004,0.0605,0.0449,0.1504,0.1758,0.1953,0.1894,0.1953,0.2051,0.2109,0.2148,0.2207,0.2246,0.2305,0.2305,0.2461,0.25,0.2559,0.2598,0.2695,0.2656,0.2754,0.2852,0.2949,0.2949,0.3008,0.291,0.2852,0.2598,0.25,0.2246,0.2012,0.1797,0.1699,0.1699,0.1797,0.1953,0.2051,0.2148,0.2207,0.2246,0.2305,0.2305,0.2305,0.2344,0.2344,0.2402,0.2402,0.2344,0.2402,0.25,0.2402,0.2461,0.2695,0.3047,0.3106,0.3203,0.3652,0.3848,0.3906,0.3496,0.3144,0.2852,0.3008,0.2754,0.2305,0.1894,0.1797,0.1699,0.1758,0.1602,0.1602,0.1602,0.166,0.166,0.1699,0.166,0.1953,0.3008,0.4258,0.5,0.5156,0.1055,0.0312,0.1348,0.166,0.1953,0.2012,0.2012,0.2051,0.2051,0.2109,0.2148,0.2207,0.2305,0.2305,0.2402,0.2402,0.25,0.2559,0.2598,0.2695,0.2656,0.2754,0.2793,0.291,0.291,0.2793,0.2754,0.2598,0.2461,0.2246,0.2051,0.1856,0.1758,0.1758,0.1797,0.1894,0.2051,0.2109,0.2148,0.2207,0.2207,0.2246,0.2246,0.2246,0.2305,0.2305,0.2344,0.2402,0.2344,0.2402,0.2344,0.2402,0.2559,0.3008,0.3106,0.3047,0.3555,0.3848,0.3945,0.3594,0.3242,0.2754,0.3008,0.2793,0.2305,0.1894,0.1797,0.1699,0.1602,0.1602,0.1562,0.1602,0.1602,0.1562,0.1602,0.1602,0.1856,0.2656,0.4043,0.4902,0.5195,0.1953,0.0352,0.125,0.1562,0.1856,0.1953,0.1953,0.1953,0.2051,0.2051,0.2109,0.2109,0.2207,0.2207,0.2305,0.2305,0.2461,0.25,0.2559,0.2598,0.2754,0.2793,0.2793,0.2852,0.2852,0.2754,0.2754,0.2656,0.2461,0.2246,0.2012,0.1797,0.1602,0.1602,0.166,0.1797,0.1856,0.2012,0.2109,0.2148,0.2207,0.2246,0.2148,0.2148,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2656,0.2949,0.3008,0.3203,0.3555,0.375,0.3594,0.3398,0.2949,0.2793,0.2949,0.2656,0.2109,0.1797,0.1699,0.1602,0.1562,0.1602,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.1953,0.3047,0.4394,0.5449,0.4648,0.1152,0.0645,0.1699,0.166,0.1797,0.1797,0.1797,0.1856,0.1953,0.1953,0.1894,0.2012,0.2012,0.2109,0.2148,0.2207,0.2207,0.2305,0.2305,0.2344,0.25,0.25,0.2559,0.2559,0.2598,0.2559,0.2461,0.2305,0.2109,0.1856,0.166,0.1406,0.1309,0.125,0.1445,0.1602,0.1797,0.1953,0.2148,0.2207,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2461,0.2598,0.3008,0.3008,0.3106,0.3398,0.3711,0.3652,0.3496,0.3106,0.2793,0.2949,0.2793,0.2402,0.2051,0.1797,0.1758,0.166,0.166,0.1699,0.166,0.1758,0.166,0.166,0.1699,0.1953,0.2793,0.4199,0.5547,0.6094,0.2207,0.1152,0.1894,0.1758,0.1797,0.1797,0.1856,0.1856,0.1894,0.2012,0.2012,0.2051,0.2012,0.2051,0.2148,0.2051,0.2148,0.2305,0.2344,0.2344,0.25,0.2559,0.2559,0.2559,0.2598,0.2559,0.25,0.2305,0.2051,0.1797,0.1602,0.1445,0.1348,0.1348,0.1406,0.1562,0.1758,0.1856,0.2012,0.2109,0.2148,0.2246,0.2207,0.2246,0.2207,0.2246,0.2207,0.2246,0.2246,0.2305,0.2246,0.2246,0.2305,0.2754,0.3008,0.3008,0.3203,0.3496,0.3711,0.3457,0.3203,0.2754,0.2852,0.2754,0.2402,0.2012,0.1758,0.166,0.1602,0.1562,0.1602,0.1445,0.1562,0.1504,0.1504,0.1562,0.166,0.2246,0.3711,0.4844,0.5742,0.3398,0.0645,0.1309,0.1602,0.166,0.1758,0.1797,0.1797,0.1894,0.1953,0.2012,0.2051,0.2109,0.2109,0.2246,0.2207,0.2305,0.2344,0.25,0.25,0.2559,0.2598,0.2656,0.2695,0.2754,0.2754,0.2754,0.2559,0.2461,0.2246,0.2051,0.1797,0.166,0.1602,0.1699,0.1797,0.1894,0.2109,0.2207,0.2305,0.2305,0.2402,0.2402,0.2461,0.2461,0.2559,0.2559,0.2559,0.2559,0.2559,0.2559,0.2559,0.2559,0.2852,0.3203,0.3242,0.3359,0.375,0.3945,0.3848,0.3555,0.3144,0.2949,0.3008,0.2793,0.2305,0.1894,0.1797,0.1758,0.166,0.1699,0.166,0.166,0.166,0.1758,0.1699,0.1758,0.1953,0.3008,0.4258,0.5195,0.5352,0.166,0.0508,0.1348,0.1699,0.1953,0.2051,0.2051,0.2109,0.2051,0.2109,0.2148,0.2246,0.2207,0.2305,0.2305,0.2344,0.2402,0.2461,0.25,0.2598,0.2695,0.2754,0.2754,0.2852,0.2793,0.2754,0.2656,0.2559,0.2461,0.2246,0.1953,0.1699,0.1602,0.1602,0.1602,0.1797,0.2012,0.2109,0.2246,0.2246,0.2246,0.2305,0.2305,0.2246,0.2305,0.2305,0.2305,0.2246,0.2246,0.2246,0.2246,0.2305,0.25,0.291,0.3008,0.3047,0.3398,0.3711,0.375,0.3398,0.3008,0.2695,0.2793,0.2598,0.2148,0.1758,0.1562,0.1504,0.1406,0.1406,0.1348,0.1348,0.1406,0.1445,0.1504,0.1445,0.166,0.25,0.3809,0.4648,0.5059,0.2012,0.0195,0.1055,0.1348,0.1602,0.1758,0.1797,0.1856,0.1856,0.1953,0.2012,0.2051,0.2109,0.2148,0.2246,0.2305,0.2461,0.25,0.2559,0.2559,0.2559,0.2598,0.2754,0.2754,0.2793,0.2754,0.2695,0.2598,0.2461,0.2305,0.2051,0.1797,0.166,0.1602,0.1758,0.1758,0.1953,0.2051,0.2109,0.2148,0.2207,0.2207,0.2207,0.2246,0.2207,0.2207,0.2207,0.2305,0.2305,0.2305,0.2305,0.2305,0.25,0.291,0.3008,0.3047,0.3398,0.3711,0.3809,0.3555,0.3203,0.2754,0.291,0.2754,0.2344,0.2012,0.1758,0.166,0.1602,0.1602,0.1562,0.1602,0.1562,0.1602,0.1602,0.1562,0.1699,0.2461,0.3809,0.4844,0.5449,0.2656,0.0645,0.1504,0.166,0.1758,0.1856,0.1797,0.1856,0.1856,0.1856,0.1953,0.2051,0.2148,0.2148,0.2148,0.2207,0.2305,0.2305,0.2344,0.2402,0.2461,0.2559,0.2656,0.2656,0.2754,0.2695,0.2656,0.2461,0.2305,0.2148,0.1953,0.1699,0.1602,0.1504,0.166,0.1797,0.1953,0.2051,0.2148,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2344,0.2402,0.2344,0.25,0.2598,0.2949,0.3008,0.3144,0.3496,0.375,0.3809,0.3457,0.3144,0.2852,0.3008,0.2695,0.2207,0.1856,0.1699,0.166,0.1699,0.1602,0.1602,0.1602,0.1602,0.1699,0.1758,0.166,0.1894,0.2949,0.4492,0.5742,0.6094,0.1856,0.1113,0.2051,0.1797,0.1953,0.1953,0.1797,0.1953,0.2051,0.2051,0.2109,0.2109,0.2109,0.2148,0.2246,0.2305,0.2246,0.2246,0.2305,0.2305,0.2461,0.25,0.2598,0.2559,0.2598,0.2656,0.25,0.2305,0.2148,0.1856,0.166,0.1562,0.1406,0.1348,0.1504,0.1699,0.1856,0.1953,0.2051,0.2148,0.2246,0.2246,0.2207,0.2246,0.2246,0.2305,0.2246,0.2246,0.2207,0.2246,0.2246,0.2402,0.2695,0.3047,0.3203,0.3398,0.3652,0.3711,0.3457,0.3203,0.2695,0.2949,0.3047,0.2598,0.2148,0.1856,0.1894,0.1856,0.1758,0.166,0.166,0.166,0.1758,0.166,0.166,0.1856,0.2598,0.3848,0.5352,0.6543,0.4297,0.1602,0.2246,0.2402,0.2012,0.2051,0.2012,0.1953,0.2012,0.2051,0.2012,0.2051,0.1953,0.2051,0.2051,0.2051,0.2109,0.2207,0.2109,0.2207,0.2207,0.2305,0.2305,0.2402,0.2402,0.2402,0.2305,0.2246,0.2051,0.1894,0.1758,0.1602,0.1406,0.1406,0.1562,0.1699,0.1856,0.2012,0.2109,0.2207,0.2246,0.2305,0.2246,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2656,0.2949,0.3008,0.3106,0.3555,0.3711,0.3555,0.3359,0.2852,0.2754,0.291,0.2559,0.2012,0.1758,0.1602,0.1504,0.1406,0.1406,0.1406,0.1445,0.1445,0.1504,0.1562,0.1602,0.2012,0.3242,0.4453,0.5352,0.4102,0.0762,0.0352,0.1348,0.1602,0.1797,0.1894,0.1953,0.1953,0.1953,0.2051,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2402,0.2402,0.2461,0.25,0.2559,0.25,0.2598,0.2559,0.2656,0.2656,0.2559,0.2461,0.2305,0.2051,0.1856,0.1602,0.1562,0.1562,0.1602,0.1797,0.1953,0.2051,0.2148,0.2148,0.2207,0.2246,0.2305,0.2305,0.2344,0.2305,0.2344,0.2344,0.2402,0.2344,0.2305,0.2559,0.2949,0.3106,0.3047,0.3496,0.375,0.3906,0.3594,0.3242,0.2852,0.3008,0.2754,0.2246,0.1894,0.1758,0.1602,0.1562,0.1504,0.1445,0.1504,0.1445,0.1445,0.1562,0.1602,0.1562,0.25,0.3906,0.4746,0.5059,0.1894,0.0352,0.125,0.1445,0.1758,0.1797,0.1894,0.1953,0.2012,0.2012,0.2109,0.2109,0.2207,0.2207,0.2305,0.2305,0.2344,0.2461,0.2559,0.2559,0.2598,0.2695,0.2754,0.2793,0.2793,0.2852,0.2656,0.2559,0.2344,0.2207,0.1894,0.1758,0.1602,0.1562,0.1602,0.1758,0.1856,0.2012,0.2051,0.2246,0.2305,0.2305,0.2246,0.2305,0.2305,0.2305,0.2344,0.2305,0.2344,0.2344,0.2402,0.25,0.2852,0.3008,0.3047,0.3398,0.375,0.3848,0.3594,0.3398,0.291,0.3008,0.291,0.2461,0.2051,0.1758,0.166,0.166,0.1602,0.1562,0.1602,0.1602,0.1602,0.166,0.166,0.1758,0.25,0.3906,0.4746,0.5195,0.2754,0.0449,0.125,0.1602,0.1758,0.2012,0.1953,0.2051,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2305,0.2402,0.2461,0.25,0.2559,0.2598,0.2695,0.2754,0.2793,0.2852,0.291,0.2852,0.2852,0.2754,0.2559,0.2305,0.2109,0.1856,0.166,0.1602,0.1699,0.1797,0.2012,0.2051,0.2148,0.2246,0.2207,0.2305,0.2246,0.2207,0.2246,0.2246,0.2207,0.2305,0.2305,0.2402,0.2402,0.25,0.2793,0.3047,0.3008,0.3359,0.3652,0.3906,0.3652,0.3398,0.291,0.2793,0.3008,0.2559,0.2051,0.1894,0.1758,0.1699,0.1602,0.1602,0.1602,0.1602,0.166,0.1602,0.166,0.1699,0.2207,0.3555,0.4609,0.5352,0.3711,0.0508,0.0996,0.1504,0.1758,0.1894,0.1953,0.1953,0.2051,0.2012,0.2051,0.2109,0.2207,0.2246,0.2305,0.2305,0.2344,0.2461,0.25,0.2559,0.2559,0.2559,0.2598,0.2695,0.2754,0.2754,0.2656,0.2559,0.2305,0.2109,0.1953,0.1797,0.1602,0.1602,0.1602,0.1699,0.1797,0.1953,0.2109,0.2148,0.2148,0.2109,0.2207,0.2148,0.2305,0.2305,0.2305,0.2305,0.2402,0.2344,0.2461,0.2559,0.2852,0.3008,0.3106,0.3359,0.375,0.3848,0.3594,0.3359,0.2852,0.2949,0.2793,0.2402,0.2051,0.1758,0.1699,0.1602,0.1602,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.1602,0.2148,0.3594,0.4707,0.5644,0.3496,0.0801,0.1504,0.1758,0.1602,0.1797,0.1856,0.1797,0.1894,0.2012,0.2109,0.2148,0.2148,0.2148,0.2305,0.2246,0.2305,0.2305,0.2461,0.25,0.2559,0.2559,0.2559,0.2559,0.2656,0.2695,0.2559,0.2402,0.2305,0.2051,0.1797,0.1602,0.1562,0.1562,0.1602,0.1699,0.1797,0.2012,0.2051,0.2207,0.2305,0.2344,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2305,0.25,0.2754,0.3008,0.3008,0.3301,0.3652,0.3809,0.3555,0.3359,0.291,0.2793,0.291,0.2461,0.2051,0.1758,0.1699,0.1602,0.1602,0.1602,0.1602,0.1562,0.1602,0.1602,0.166,0.1797,0.2461,0.3652,0.5059,0.6152,0.3809,0.1211,0.1797,0.2012,0.1758,0.1856,0.1797,0.1797,0.1894,0.2012,0.1953,0.2012,0.2051,0.2109,0.2051,0.2148,0.2246,0.2305,0.2344,0.2402,0.2402,0.25,0.2559,0.2598,0.2559,0.2559,0.2402,0.2305,0.2051,0.1856,0.166,0.1445,0.1348,0.1309,0.1406,0.1602,0.1758,0.1856,0.2012,0.2051,0.2148,0.2148,0.2246,0.2148,0.2207,0.2207,0.2305,0.2246,0.2305,0.2305,0.2305,0.2344,0.2598,0.3008,0.3008,0.3047,0.3496,0.3809,0.375,0.3555,0.3301,0.2949,0.3008,0.291,0.2344,0.2012,0.1797,0.1797,0.1699,0.166,0.1602,0.1602,0.1602,0.166,0.1699,0.166,0.1856,0.2793,0.4199,0.5195,0.5547,0.2051,0.0645,0.1445,0.1602,0.1856,0.2012,0.2051,0.2051,0.2148,0.2148,0.2148,0.2148,0.2207,0.2305,0.2246,0.2344,0.2402,0.25,0.25,0.2559,0.2695,0.2754,0.2754,0.2754,0.2754,0.2754,0.2754,0.2598,0.2402,0.2207,0.2051,0.1797,0.1699,0.166,0.1797,0.1894,0.2051,0.2148,0.2305,0.2305,0.2344,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2402,0.2402,0.2461,0.2695,0.3047,0.3106,0.3203,0.3652,0.3848,0.3652,0.3398,0.2949,0.2754,0.2949,0.2754,0.2207,0.1856,0.166,0.1602,0.1602,0.1602,0.1562,0.1562,0.1504,0.1562,0.1602,0.1562,0.1856,0.2949,0.4258,0.4941,0.5156,0.1211,0.0312,0.125,0.1504,0.1758,0.1894,0.1856,0.1953,0.1953,0.2051,0.2109,0.2207,0.2148,0.2246,0.2246,0.2305,0.2402,0.2559,0.2559,0.2695,0.2754,0.2754,0.2852,0.291,0.2949,0.2852,0.2754,0.2656,0.25,0.2305,0.2051,0.1797,0.1758,0.1699,0.1758,0.1797,0.2012,0.2051,0.2051,0.2148,0.2207,0.2207,0.2246,0.2207,0.2148,0.2246,0.2207,0.2246,0.2305,0.2305,0.2246,0.2305,0.25,0.291,0.3008,0.3047,0.3496,0.3711,0.375,0.3398,0.3047,0.2754,0.291,0.2695,0.2207,0.1856,0.1699,0.1699,0.1602,0.1602,0.1602,0.1602,0.1562,0.1602,0.1602,0.166,0.1797,0.2598,0.4004,0.4746,0.5195,0.1953,0.0312,0.125,0.1602,0.1797,0.2012,0.2051,0.2051,0.2051,0.2148,0.2148,0.2207,0.2246,0.2305,0.2344,0.2461,0.25,0.25,0.2559,0.2598,0.2754,0.2754,0.2852,0.2852,0.3008,0.2949,0.2852,0.2695,0.2559,0.2305,0.2051,0.1797,0.1758,0.1758,0.1797,0.1894,0.2051,0.2148,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2402,0.2461,0.2344,0.2402,0.2344,0.25,0.2559,0.2949,0.3047,0.3106,0.3457,0.375,0.3809,0.3457,0.3203,0.2754,0.2949,0.2793,0.2344,0.1953,0.1758,0.1699,0.1602,0.1562,0.1562,0.1504,0.1445,0.1504,0.1602,0.1562,0.1699,0.2305,0.3652,0.4609,0.5098,0.2754,0.0254,0.1152,0.1504,0.1758,0.1856,0.1894,0.1856,0.2012,0.2051,0.2051,0.2109,0.2207,0.2207,0.2305,0.2305,0.2461,0.25,0.2598,0.2598,0.2695,0.2754,0.2754,0.2793,0.291,0.291,0.2754,0.2656,0.25,0.2305,0.2109,0.1856,0.1797,0.1758,0.1699,0.1797,0.2051,0.2148,0.2246,0.2344,0.2402,0.2344,0.2305,0.2305,0.2305,0.2344,0.2344,0.2344,0.2305,0.2344,0.2344,0.2402,0.25,0.291,0.3047,0.3144,0.3398,0.3711,0.3809,0.3496,0.3203,0.2852,0.3008,0.2793,0.2461,0.2012,0.1758,0.1699,0.1758,0.1602,0.1602,0.1562,0.1602,0.1602,0.1602,0.166,0.1758,0.2148,0.3496,0.4551,0.5547,0.3809,0.0645,0.0605,0.166,0.1758,0.1856,0.1894,0.1894,0.2051,0.2012,0.2051,0.2109,0.2148,0.2207,0.2246,0.2305,0.2344,0.2344,0.2559,0.2559,0.2598,0.2656,0.2754,0.2754,0.2754,0.2754,0.2695,0.2559,0.2461,0.2246,0.1953,0.1758,0.166,0.1602,0.1562,0.1699,0.1856,0.2109,0.2148,0.2246,0.2305,0.2305,0.2246,0.2305,0.2246,0.2246,0.2305,0.2305,0.2305,0.2344,0.2402,0.2305,0.2402,0.2754,0.3008,0.3047,0.3242,0.3594,0.3711,0.3457,0.3242,0.2852,0.2793,0.291,0.2598,0.2109,0.1797,0.1758,0.166,0.1602,0.1602,0.1602,0.1602,0.1602,0.166,0.1602,0.1602,0.2051,0.3242,0.4551,0.5898,0.4492,0.1113,0.0996,0.1953,0.1699,0.1797,0.1797,0.1797,0.1797,0.1797,0.1856,0.1856,0.2012,0.1953,0.2148,0.2148,0.2246,0.2207,0.2305,0.2305,0.2305,0.2402,0.2559,0.25,0.2559,0.2559,0.2559,0.2402,0.2207,0.2012,0.1758,0.1602,0.1406,0.1348,0.1406,0.1602,0.1699,0.1894,0.1953,0.2109,0.2148,0.2148,0.2109,0.2148,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2598,0.291,0.2949,0.3106,0.3398,0.3652,0.3457,0.3301,0.2852,0.2754,0.291,0.2559,0.2109,0.1758,0.1602,0.1602,0.1445,0.1504,0.1445,0.1445,0.1504,0.1504,0.1504,0.1562,0.1856,0.3047,0.4394,0.5898,0.4941,0.1406,0.0996,0.1758,0.1504,0.1602,0.166,0.1602,0.1699,0.1758,0.1797,0.1797,0.1856,0.1894,0.1894,0.2012,0.2051,0.2148,0.2207,0.2305,0.2344,0.2402,0.2344,0.25,0.25,0.2559,0.25,0.2461,0.2305,0.2109,0.1797,0.1699,0.1504,0.1406,0.1406,0.1562,0.166,0.1856,0.2012,0.2109,0.2148,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2402,0.2344,0.2402,0.2344,0.2461,0.2695,0.3008,0.3047,0.3242,0.3496,0.3711,0.3594,0.3359,0.291,0.2695,0.291,0.2598,0.2051,0.1797,0.166,0.1602,0.1602,0.1562,0.1562,0.1602,0.1602,0.1602,0.1602,0.1602,0.1953,0.3047,0.4297,0.5195,0.5352,0.1406,0.0449,0.1406,0.1602,0.1856,0.1894,0.1894,0.2012,0.2051,0.2109,0.2148,0.2148,0.2246,0.2305,0.2305,0.2344,0.2402,0.2461,0.2559,0.2559,0.2598,0.2656,0.2754,0.2754,0.2754,0.2754,0.2695,0.2559,0.2461,0.2207,0.2051,0.1797,0.1699,0.166,0.1758,0.1797,0.1953,0.2051,0.2109,0.2207,0.2246,0.2305,0.2305,0.2246,0.2246,0.2305,0.2305,0.2344,0.2305,0.2305,0.2305,0.2344,0.2461,0.2852,0.3047,0.3106,0.3301,0.3652,0.375,0.3496,0.3242,0.2793,0.2754,0.291,0.2461,0.2012,0.1758,0.1602,0.1602,0.1562,0.1602,0.1504,0.1562,0.1504,0.1602,0.1562,0.1602,0.2051,0.3398,0.4453,0.5156,0.3711,0.0449,0.0254,0.1348,0.1602,0.1797,0.1894,0.1894,0.1953,0.2012,0.2051,0.2051,0.2148,0.2246,0.2305,0.2305,0.2344,0.2402,0.25,0.25,0.2598,0.2656,0.2695,0.2695,0.2754,0.2754,0.2754,0.2598,0.25,0.2246,0.2051,0.1758,0.1602,0.1504,0.1504,0.1602,0.1758,0.1894,0.1953,0.2051,0.2051,0.2148,0.2109,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.25,0.2793,0.3008,0.3106,0.3398,0.3711,0.375,0.3457,0.3203,0.2695,0.291,0.2793,0.2344,0.2012,0.1758,0.1699,0.1602,0.1602,0.1562,0.1562,0.1562,0.1602,0.1562,0.1602,0.1758,0.2344,0.3711,0.4648,0.5156,0.3203,0.041,0.1211,0.1602,0.1797,0.2012,0.1953,0.2051,0.2051,0.2109,0.2109,0.2246,0.2246,0.2344,0.2344,0.2461,0.25,0.2559,0.2559,0.2598,0.2656,0.2754,0.2793,0.291,0.2949,0.3008,0.291,0.2754,0.2656,0.2402,0.2148,0.1953,0.1797,0.1758,0.1758,0.1797,0.2012,0.2051,0.2246,0.2305,0.2305,0.2305,0.2344,0.2305,0.2344,0.2344,0.2402,0.2461,0.25,0.2461,0.2402,0.2461,0.2402,0.2559,0.2949,0.3106,0.3203,0.3359,0.3711,0.375,0.3398,0.3203,0.2754,0.291,0.2949,0.2559,0.2109,0.1856,0.1758,0.1699,0.1602,0.1602,0.1602,0.1699,0.166,0.1699,0.1699,0.1758,0.2148,0.3398,0.4492,0.5293,0.4043,0.0605,0.041,0.1562,0.1758,0.2012,0.2051,0.2012,0.2109,0.2109,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2461,0.2461,0.2461,0.25,0.2598,0.2695,0.2656,0.2754,0.2793,0.2793,0.2754,0.2598,0.25,0.2246,0.2051,0.1894,0.1699,0.1602,0.1602,0.1758,0.1856,0.2051,0.2148,0.2246,0.2246,0.2246,0.2305,0.2246,0.2148,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2246,0.2246,0.2344,0.2695,0.291,0.3047,0.3144,0.3496,0.3652,0.3398,0.3106,0.2754,0.2559,0.2754,0.25,0.2109,0.1797,0.1699,0.1602,0.1602,0.1602,0.1562,0.1504,0.1562,0.1602,0.1562,0.1602,0.1856,0.3047,0.4297,0.5508,0.5547,0.125,0.0703,0.1894,0.1699,0.1797,0.1856,0.1894,0.1894,0.1953,0.1953,0.1953,0.1953,0.2051,0.2109,0.2207,0.2246,0.2305,0.2402,0.2344,0.2344,0.2461,0.25,0.2559,0.2559,0.2559,0.25,0.2305,0.2246,0.2109,0.1856,0.1602,0.1445,0.1348,0.1406,0.1445,0.1758,0.1894,0.2012,0.2109,0.2148,0.2246,0.2246,0.2246,0.2207,0.2305,0.2207,0.2207,0.2207,0.2305,0.2246,0.2344,0.2246,0.2305,0.25,0.2852,0.3008,0.3047,0.3242,0.3496,0.3555,0.3242,0.3008,0.2656,0.291,0.2754,0.2246,0.1894,0.1797,0.1758,0.1758,0.1699,0.1699,0.166,0.1758,0.1699,0.1758,0.1699,0.1797,0.2461,0.3848,0.5156,0.6152,0.3711,0.1211,0.1953,0.2109,0.1856,0.1797,0.1797,0.1856,0.1894,0.1894,0.1953,0.1953,0.2051,0.2051,0.2051,0.2051,0.2148,0.2148,0.2207,0.2207,0.2305,0.2402,0.2461,0.25,0.25,0.25,0.2402,0.2305,0.2148,0.1894,0.1699,0.1562,0.1348,0.1348,0.1406,0.1602,0.1797,0.1953,0.2109,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2402,0.2344,0.2402,0.2402,0.2461,0.2402,0.2402,0.2402,0.2559,0.291,0.3047,0.3106,0.3496,0.3711,0.375,0.3457,0.3203,0.2793,0.3008,0.2793,0.2344,0.2012,0.1797,0.1699,0.166,0.166,0.166,0.166,0.1602,0.166,0.166,0.1699,0.1758,0.2461,0.3809,0.4805,0.5449,0.3203,0.0449,0.125,0.1562,0.1758,0.1894,0.1894,0.1953,0.2012,0.2051,0.2012,0.2051,0.2051,0.2148,0.2207,0.2305,0.2305,0.2402,0.2461,0.2559,0.2559,0.2598,0.2559,0.2656,0.2695,0.2598,0.2559,0.25,0.2305,0.2207,0.2012,0.1758,0.1602,0.1504,0.1562,0.166,0.1797,0.1894,0.2012,0.2051,0.2148,0.2148,0.2246,0.2148,0.2207,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2344,0.2461,0.2793,0.3008,0.3144,0.3301,0.3652,0.375,0.3555,0.3359,0.291,0.2754,0.2949,0.2598,0.2148,0.1797,0.1699,0.166,0.1602,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.1602,0.1953,0.3203,0.4356,0.5059,0.3945,0.0508,0.0156,0.1309,0.1562,0.1797,0.1797,0.1797,0.1953,0.1953,0.2051,0.2051,0.2109,0.2148,0.2148,0.2207,0.2246,0.2305,0.2344,0.2402,0.2461,0.2559,0.2559,0.2695,0.2695,0.2754,0.2754,0.2598,0.2402,0.2246,0.2051,0.1856,0.1602,0.1562,0.1562,0.166,0.1758,0.1953,0.2051,0.2109,0.2148,0.2207,0.2148,0.2148,0.2109,0.2207,0.2207,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2695,0.3008,0.3047,0.3301,0.3594,0.3711,0.3457,0.3242,0.2754,0.291,0.2754,0.2461,0.1953,0.1797,0.166,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.166,0.1758,0.1699,0.2246,0.3496,0.4609,0.5352,0.3906,0.0645,0.0508,0.1602,0.1856,0.2051,0.2109,0.2109,0.2207,0.2207,0.2246,0.2305,0.2344,0.2344,0.2402,0.2461,0.25,0.2559,0.2598,0.2695,0.2695,0.2754,0.2852,0.291,0.2852,0.291,0.2852,0.2754,0.2559,0.2344,0.2109,0.1894,0.1699,0.1602,0.1602,0.1699,0.1797,0.1894,0.2051,0.2051,0.2109,0.2148,0.2207,0.2109,0.2109,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2246,0.2246,0.2246,0.2305,0.25,0.2852,0.2949,0.3047,0.3398,0.3652,0.3496,0.3242,0.2852,0.2559,0.2793,0.2656,0.2246,0.1856,0.166,0.1602,0.1602,0.1504,0.1504,0.1504,0.1562,0.1504,0.1504,0.1504,0.1699,0.2598,0.4043,0.4844,0.5156,0.1699,0.0312,0.1309,0.1602,0.1797,0.1894,0.1953,0.1953,0.2051,0.2051,0.2109,0.2109,0.2148,0.2148,0.2207,0.2207,0.2246,0.2305,0.2344,0.2461,0.2559,0.2559,0.2656,0.2695,0.2754,0.2695,0.2695,0.2559,0.2344,0.2207,0.1953,0.1758,0.166,0.1562,0.1602,0.1758,0.1797,0.2012,0.2051,0.2051,0.2051,0.2148,0.2148,0.2207,0.2109,0.2246,0.2207,0.2246,0.2305,0.2305,0.2246,0.2246,0.2246,0.2344,0.2695,0.2949,0.3008,0.3203,0.3555,0.3652,0.3457,0.3203,0.2754,0.2695,0.2852,0.25,0.2109,0.1797,0.1699,0.166,0.166,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.1602,0.1953,0.3144,0.4297,0.5449,0.4551,0.1113,0.0801,0.1797,0.1699,0.1797,0.1797,0.1797,0.1758,0.1856,0.1894,0.2051,0.2012,0.2109,0.2051,0.2207,0.2246,0.2344,0.2344,0.2461,0.2559,0.2559,0.2598,0.2695,0.2754,0.2695,0.2598,0.2559,0.2344,0.2109,0.1894,0.166,0.1562,0.1406,0.1445,0.1602,0.1758,0.1953,0.2148,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2305,0.2305,0.2305,0.2344,0.2461,0.2754,0.3008,0.3008,0.3203,0.3594,0.375,0.3555,0.3301,0.2949,0.2793,0.3047,0.2656,0.2246,0.1953,0.1894,0.1953,0.1856,0.1758,0.1758,0.1797,0.1797,0.1797,0.1894,0.1953,0.2344,0.3555,0.4844,0.6191,0.4746,0.1445,0.1309,0.2246,0.2012,0.2051,0.2012,0.2012,0.2012,0.2051,0.2051,0.2148,0.2148,0.2148,0.2207,0.2246,0.2305,0.2344,0.2461,0.2559,0.2598,0.2598,0.2695,0.2695,0.2754,0.2656,0.2598,0.2461,0.2305,0.2051,0.1797,0.1562,0.1445,0.1348,0.1406,0.1562,0.1797,0.1953,0.2051,0.2148,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2402,0.2461,0.25,0.25,0.2559,0.2559,0.2559,0.2559,0.2852,0.3106,0.3203,0.3301,0.3711,0.3848,0.375,0.3457,0.3106,0.2949,0.3144,0.2852,0.2461,0.2109,0.2012,0.1894,0.1856,0.1894,0.1797,0.1856,0.1894,0.1953,0.1856,0.1953,0.2207,0.3398,0.4609,0.5508,0.4551,0.1152,0.0605,0.1602,0.1797,0.2051,0.2051,0.2051,0.2051,0.2148,0.2207,0.2305,0.2305,0.2305,0.2344,0.2461,0.25,0.25,0.2559,0.2656,0.2754,0.2754,0.2793,0.2754,0.2793,0.2793,0.2793,0.2695,0.2598,0.2461,0.2246,0.2051,0.1797,0.1699,0.166,0.1797,0.1953,0.2051,0.2148,0.2246,0.2305,0.2305,0.2344,0.2402,0.2305,0.2344,0.2402,0.2461,0.2461,0.2559,0.2559,0.2559,0.2461,0.25,0.2559,0.2695,0.3144,0.3242,0.3301,0.3652,0.3906,0.3906,0.3555,0.3301,0.291,0.3144,0.2949,0.2559,0.2148,0.1894,0.1797,0.1758,0.1797,0.1758,0.1758,0.1699,0.1758,0.1758,0.1797,0.1953,0.2793,0.4258,0.5,0.5391,0.2246,0.0449,0.1406,0.166,0.2012,0.2051,0.2148,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2402,0.25,0.2559,0.2559,0.2598,0.2598,0.2754,0.2793,0.2852,0.2793,0.291,0.2793,0.2695,0.25,0.2305,0.2109,0.1856,0.166,0.1602,0.166,0.1758,0.1894,0.1953,0.2109,0.2109,0.2207,0.2148,0.2207,0.2207,0.2305,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2344,0.2305,0.2305,0.2461,0.2656,0.3008,0.3047,0.3203,0.3594,0.3848,0.3906,0.3496,0.3144,0.2793,0.2949,0.2695,0.2246,0.1856,0.1797,0.166,0.166,0.1602,0.1602,0.1562,0.1602,0.1602,0.166,0.1699,0.1953,0.3008,0.4297,0.5,0.5156,0.1211,0.0254,0.1406,0.166,0.1953,0.2051,0.2051,0.2012,0.2051,0.2051,0.2148,0.2148,0.2207,0.2246,0.2305,0.2344,0.2402,0.2461,0.2461,0.2559,0.2598,0.2656,0.2754,0.2793,0.2793,0.291,0.2754,0.2598,0.2402,0.2207,0.1953,0.1758,0.1562,0.1562,0.1602,0.1797,0.1856,0.2012,0.2109,0.2148,0.2207,0.2148,0.2148,0.2148,0.2207,0.2305,0.2305,0.2246,0.2246,0.2207,0.2246,0.2246,0.2305,0.2246,0.2461,0.291,0.3008,0.3047,0.3496,0.3711,0.3809,0.3457,0.3106,0.2656,0.2949,0.2656,0.2246,0.1953,0.1797,0.166,0.1602,0.1504,0.1562,0.1504,0.1504,0.1562,0.1602,0.166,0.1758,0.2598,0.3848,0.4805,0.5156,0.1894,0.0312,0.125,0.1445,0.1699,0.1758,0.1797,0.1797,0.1894,0.1953,0.2012,0.2051,0.2109,0.2148,0.2207,0.2246,0.2305,0.2344,0.2344,0.2402,0.25,0.2559,0.2559,0.2598,0.2656,0.2695,0.2559,0.2461,0.2305,0.2207,0.2012,0.1699,0.1504,0.1562,0.1562,0.1699,0.1797,0.1894,0.2012,0.2051,0.2051,0.2051,0.2109,0.2051,0.2109,0.2148,0.2246,0.2148,0.2207,0.2207,0.2305,0.2305,0.2305,0.2246,0.2305,0.2598,0.2949,0.3008,0.3203,0.3496,0.3652,0.3457,0.3242,0.2793,0.2695,0.2949,0.25,0.2109,0.1797,0.166,0.1562,0.1504,0.1445,0.1504,0.1445,0.1406,0.1445,0.1504,0.1445,0.1797,0.3008,0.4258,0.5449,0.4609,0.1152,0.0703,0.1758,0.1699,0.1797,0.1797,0.1797,0.1758,0.1797,0.1856,0.1953,0.1953,0.2012,0.2012,0.2051,0.2109,0.2207,0.2207,0.2305,0.2305,0.2461,0.2402,0.25,0.2559,0.2559,0.25,0.2402,0.2246,0.2051,0.1797,0.1602,0.1445,0.1348,0.1348,0.1445,0.1602,0.1758,0.1953,0.2051,0.2109,0.2148,0.2207,0.2148,0.2207,0.2207,0.2305,0.2305,0.2344,0.2305,0.2402,0.2461,0.2402,0.2402,0.25,0.2754,0.3008,0.3106,0.3203,0.3555,0.375,0.3652,0.3398,0.3008,0.2793,0.3008,0.2656,0.2207,0.1797,0.1699,0.166,0.166,0.1602,0.1602,0.1602,0.166,0.1602,0.1602,0.166,0.2051,0.3301,0.4609,0.5644,0.4551,0.1113,0.0703,0.1699,0.166,0.1953,0.2012,0.2012,0.2012,0.2051,0.2051,0.2148,0.2207,0.2246,0.2246,0.2344,0.2305,0.2402,0.25,0.2559,0.2598,0.2695,0.2754,0.2793,0.2852,0.2852,0.2754,0.2754,0.2598,0.2461,0.2305,0.2051,0.1856,0.1699,0.1699,0.1797,0.2051,0.2207,0.2344,0.2402,0.2461,0.2402,0.2461,0.2402,0.2461,0.2402,0.2461,0.2461,0.25,0.25,0.2461,0.25,0.2461,0.25,0.2559,0.2793,0.3106,0.3203,0.3301,0.3652,0.3906,0.375,0.3457,0.3106,0.2852,0.3047,0.2656,0.2246,0.1894,0.1797,0.1699,0.1699,0.1758,0.166,0.166,0.1699,0.1758,0.1602,0.1699,0.2012,0.3242,0.4492,0.5254,0.4394,0.0996,0.0352,0.1504,0.166,0.1953,0.2012,0.2109,0.2148,0.2246,0.2246,0.2305,0.2305,0.2344,0.2344,0.2402,0.2461,0.25,0.2559,0.2559,0.2656,0.2754,0.2793,0.291,0.2949,0.291,0.291,0.2793,0.2695,0.2461,0.2305,0.2051,0.1856,0.1758,0.1699,0.1699,0.1894,0.2012,0.2051,0.2148,0.2207,0.2246,0.2207,0.2207,0.2207,0.2246,0.2246,0.2305,0.2344,0.2344,0.2344,0.2344,0.2344,0.2402,0.2305,0.2461,0.2754,0.3047,0.3008,0.3301,0.3711,0.3809,0.3555,0.3359,0.2793,0.2754,0.291,0.25,0.2012,0.1797,0.166,0.1602,0.1504,0.1445,0.1562,0.1445,0.1562,0.1504,0.1602,0.166,0.2148,0.3496,0.4453,0.5098,0.3496,0.0254,0.0801,0.1348,0.1699,0.1856,0.1894,0.1894,0.2051,0.2051,0.2051,0.2148,0.2246,0.2246,0.2305,0.2305,0.2305,0.2461,0.2461,0.2559,0.2559,0.2695,0.2754,0.2754,0.2754,0.2754,0.2695,0.2656,0.25,0.2344,0.2148,0.1856,0.1602,0.1562,0.1562,0.1602,0.1699,0.1856,0.2012,0.2051,0.2109,0.2051,0.2109,0.2148,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2695,0.2949,0.3008,0.3203,0.3496,0.3711,0.3496,0.3203,0.2754,0.2695,0.291,0.2461,0.2012,0.1797,0.1699,0.1602,0.1562,0.1562,0.1504,0.1602,0.1562,0.1602,0.1602,0.1602,0.2148,0.3457,0.4453,0.5098,0.3555,0.0352,0.0195,0.1348,0.166,0.1797,0.1856,0.1953,0.2012,0.2051,0.2148,0.2207,0.2305,0.2305,0.2402,0.2461,0.25,0.25,0.2559,0.2559,0.2656,0.2754,0.2695,0.2793,0.2852,0.2852,0.2852,0.2754,0.2598,0.2402,0.2207,0.2012,0.1797,0.1699,0.166,0.1797,0.1894,0.2051,0.2109,0.2246,0.2207,0.2305,0.2246,0.2246,0.2207,0.2246,0.2246,0.2246,0.2246,0.2305,0.2344,0.2344,0.2402,0.2344,0.2402,0.25,0.2852,0.3008,0.3047,0.3457,0.375,0.3809,0.3555,0.3301,0.2793,0.3008,0.2852,0.2402,0.2051,0.1856,0.1797,0.1602,0.1602,0.1562,0.1562,0.1602,0.1602,0.1602,0.166,0.1797,0.25,0.3906,0.4707,0.5156,0.2207,0.0352,0.125,0.1602,0.1758,0.1856,0.1894,0.2051,0.2051,0.2051,0.2109,0.2148,0.2109,0.2148,0.2246,0.2246,0.2305,0.2402,0.2402,0.25,0.2559,0.2598,0.2656,0.2695,0.2754,0.2754,0.2754,0.2598,0.2461,0.2305,0.2051,0.1797,0.166,0.1602,0.1602,0.1699,0.1953,0.2051,0.2148,0.2246,0.2305,0.2305,0.2246,0.2148,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2402,0.2344,0.2461,0.25,0.2793,0.3008,0.3008,0.3301,0.3711,0.3848,0.3652,0.3359,0.2793,0.2949,0.2852,0.2461,0.2012,0.1758,0.166,0.1602,0.1602,0.1602,0.1562,0.1504,0.1445,0.1602,0.1602,0.1562,0.2207,0.3594,0.4707,0.5703,0.3652,0.0859,0.1602,0.1797,0.166,0.1856,0.1797,0.1894,0.1953,0.1953,0.1894,0.2012,0.2051,0.2051,0.2109,0.2207,0.2305,0.2305,0.2344,0.2305,0.25,0.2559,0.2598,0.2559,0.2754,0.2695,0.2656,0.25,0.2305,0.2051,0.1894,0.166,0.1562,0.1406,0.1445,0.1602,0.1797,0.2012,0.2109,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2344,0.2344,0.2402,0.2344,0.2402,0.2344,0.2695,0.3008,0.3047,0.3144,0.3398,0.3711,0.3652,0.3398,0.3047,0.2793,0.2949,0.2695,0.2246,0.1953,0.1797,0.166,0.1602,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.1602,0.1856,0.3047,0.4297,0.5742,0.5957,0.1797,0.1113,0.2012,0.1758,0.1797,0.1856,0.1797,0.1758,0.1797,0.1894,0.1856,0.1953,0.2012,0.2051,0.2109,0.2207,0.2246,0.2305,0.2344,0.2461,0.2461,0.2559,0.2559,0.2559,0.2559,0.2559,0.2461,0.2305,0.2109,0.2012,0.1797,0.1602,0.1504,0.1445,0.1602,0.1758,0.1894,0.2051,0.2207,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2461,0.2461,0.2461,0.2402,0.2461,0.25,0.2656,0.3008,0.3106,0.3203,0.3555,0.3809,0.3848,0.3555,0.3242,0.2852,0.3008,0.2852,0.2344,0.2051,0.1797,0.1797,0.1758,0.1699,0.166,0.1699,0.1699,0.1758,0.1699,0.1758,0.1894,0.2793,0.4199,0.5059,0.5391,0.1953,0.041,0.1348,0.1602,0.1894,0.2051,0.2051,0.2109,0.2109,0.2207,0.2207,0.2305,0.2246,0.2305,0.2305,0.2402,0.2461,0.2559,0.2559,0.2656,0.2695,0.2754,0.2754,0.2793,0.2852,0.291,0.2793,0.2754,0.2598,0.2344,0.2148,0.1953,0.1797,0.1699,0.1758,0.1758,0.1953,0.2012,0.2148,0.2207,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2656,0.2949,0.3008,0.3144,0.3496,0.375,0.3809,0.3398,0.3008,0.2793,0.3008,0.2598,0.2109,0.1758,0.166,0.1602,0.1602,0.1562,0.1504,0.1504,0.1562,0.1602,0.1602,0.1699,0.2051,0.3203,0.4356,0.5156,0.416,0.0703,0.0195,0.1348,0.1562,0.1894,0.1894,0.2012,0.2051,0.2109,0.2109,0.2148,0.2207,0.2246,0.2305,0.2344,0.2305,0.2402,0.2461,0.2559,0.2656,0.2695,0.2754,0.2793,0.291,0.2852,0.291,0.2754,0.2656,0.2461,0.2246,0.2012,0.1894,0.1758,0.1699,0.1699,0.1894,0.2012,0.2109,0.2207,0.2246,0.2246,0.2246,0.2305,0.2305,0.2402,0.2344,0.2402,0.2402,0.2402,0.2344,0.2402,0.2402,0.2461,0.2402,0.25,0.2754,0.3047,0.3008,0.3242,0.3594,0.375,0.3496,0.3301,0.2793,0.2754,0.2949,0.25,0.2109,0.1797,0.166,0.166,0.1602,0.1562,0.1562,0.1504,0.1602,0.1602,0.1602,0.1602,0.2109,0.3301,0.4453,0.5156,0.375,0.041,0.0312,0.1445,0.1758,0.1894,0.2012,0.2051,0.2051,0.2148,0.2207,0.2305,0.2305,0.2305,0.2305,0.2344,0.2344,0.2461,0.2559,0.2695,0.2754,0.2754,0.2754,0.2852,0.291,0.291,0.2793,0.2754,0.2598,0.2461,0.2207,0.2051,0.1797,0.1699,0.166,0.1699,0.1856,0.1953,0.2148,0.2207,0.2305,0.2246,0.2305,0.2246,0.2246,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2246,0.2305,0.25,0.291,0.3008,0.3047,0.3457,0.3711,0.3594,0.3359,0.3008,0.2695,0.2793,0.2656,0.2148,0.1856,0.1699,0.1699,0.1602,0.1602,0.1504,0.1562,0.1562,0.1602,0.1602,0.1602,0.1797,0.2793,0.4102,0.4941,0.5156,0.1406,0.0312,0.125,0.1562,0.1797,0.1894,0.1953,0.2012,0.1953,0.2051,0.2051,0.2207,0.2246,0.2305,0.2305,0.2402,0.2402,0.25,0.2559,0.2598,0.2656,0.2695,0.2754,0.2754,0.2793,0.2793,0.2754,0.2559,0.2402,0.2246,0.2012,0.1758,0.1562,0.1504,0.1602,0.1758,0.1894,0.1953,0.2051,0.2051,0.2148,0.2109,0.2148,0.2109,0.2207,0.2148,0.2207,0.2207,0.2207,0.2246,0.2305,0.2305,0.2246,0.2207,0.2207,0.2305,0.2344,0.2695,0.2852,0.2949,0.3203,0.3496,0.3555,0.3301,0.3047,0.2656,0.2793,0.2754,0.2305,0.1894,0.1758,0.1602,0.1562,0.1504,0.1445,0.1504,0.1406,0.1406,0.1445,0.1445,0.1602,0.2246,0.3652,0.4609,0.5195,0.25,0.0312,0.125,0.1562,0.1602,0.1758,0.1699,0.1699,0.1797,0.1797,0.1797,0.1953,0.1953,0.1953,0.2012,0.1953,0.2051,0.2051,0.2207,0.2246,0.2344,0.2305,0.2461,0.2559,0.2559,0.2559,0.2559,0.2402,0.2305,0.2109,0.1894,0.166,0.1602,0.1406,0.1445,0.1602,0.1758,0.1894,0.2051,0.2051,0.2109,0.2148,0.2207,0.2207,0.2207,0.2148,0.2207,0.2207,0.2148,0.2207,0.2148,0.2207,0.2246,0.2246,0.2246,0.2305,0.2598,0.291,0.291,0.3106,0.3496,0.3711,0.3496,0.3301,0.2852,0.2754,0.2852,0.25,0.2109,0.1797,0.1602,0.1602,0.1602,0.1602,0.1602,0.1602,0.1602,0.166,0.166,0.1602,0.2012,0.3242,0.4492,0.5644,0.4609,0.1113,0.0859,0.1797,0.166,0.1758,0.1699,0.1758,0.1699,0.1758,0.1797,0.1894,0.1894,0.1953,0.2012,0.2051,0.2109,0.2246,0.2305,0.2344,0.2344,0.2461,0.2461,0.25,0.2559,0.25,0.2402,0.2344,0.2207,0.2012,0.1758,0.1562,0.1309,0.1211,0.1152,0.1309,0.1504,0.166,0.1797,0.1856,0.2051,0.2051,0.2109,0.2148,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2344,0.2344,0.2344,0.2598,0.3008,0.3008,0.3106,0.3496,0.375,0.3809,0.3457,0.3106,0.2793,0.2949,0.2754,0.2246,0.1953,0.1797,0.1797,0.1758,0.1699,0.1602,0.1602,0.1602,0.166,0.166,0.1699,0.1856,0.2793,0.416,0.5156,0.5449,0.166,0.0449,0.1406,0.1602,0.1894,0.2051,0.2012,0.2051,0.2051,0.2109,0.2207,0.2305,0.2246,0.2344,0.2344,0.25,0.2559,0.2559,0.2559,0.2695,0.2754,0.2754,0.291,0.291,0.2949,0.2852,0.2793,0.2695,0.2559,0.2402,0.2207,0.2012,0.1797,0.1699,0.1797,0.1894,0.2051,0.2148,0.2305,0.2305,0.2402,0.2344,0.2344,0.2305,0.2344,0.2344,0.2344,0.2344,0.2461,0.25,0.2559,0.2559,0.2559,0.2559,0.2559,0.2559,0.2754,0.3144,0.3242,0.3359,0.3652,0.3906,0.3809,0.3496,0.3106,0.291,0.3047,0.2754,0.2246,0.1894,0.1797,0.1797,0.1699,0.166,0.166,0.166,0.1602,0.1699,0.166,0.166,0.1953,0.3008,0.4258,0.5059,0.5156,0.125,0.0254,0.1309,0.1602,0.1856,0.2051,0.2051,0.2109,0.2148,0.2207,0.2246,0.2207,0.2305,0.2344,0.2461,0.25,0.2559,0.2559,0.2656,0.2695,0.2754,0.2754,0.2852,0.291,0.2949,0.2852,0.2852,0.2754,0.2598,0.2402,0.2246,0.1953,0.1797,0.166,0.1758,0.1797,0.1953,0.2051,0.2109,0.2207,0.2246,0.2246,0.2305,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2402,0.2402,0.2402,0.2305,0.2305,0.2305,0.2305,0.2402,0.2793,0.3008,0.3008,0.3301,0.3711,0.375,0.3457,0.3203,0.2793,0.2949,0.2793,0.2402,0.2012,0.1758,0.166,0.1602,0.1562,0.1602,0.1562,0.1562,0.1562,0.1602,0.1602,0.1758,0.2305,0.3711,0.4551,0.5059,0.2695,0.0098,0.0957,0.1445,0.1699,0.1797,0.1894,0.1953,0.2051,0.2051,0.2148,0.2246,0.2305,0.2246,0.2344,0.2402,0.2461,0.25,0.2559,0.2598,0.2695,0.2754,0.2754,0.2754,0.291,0.2852,0.2852,0.2695,0.2559,0.2402,0.2207,0.2012,0.1758,0.166,0.166,0.166,0.1797,0.1894,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2246,0.2246,0.2305,0.2656,0.2949,0.3008,0.3106,0.3496,0.3711,0.3398,0.3203,0.2793,0.2695,0.2852,0.2402,0.1953,0.1758,0.1602,0.1602,0.1504,0.1504,0.1504,0.1504,0.1504,0.1562,0.1504,0.1562,0.1953,0.3242,0.4297,0.5098,0.3945,0.0605,0.0195,0.1406,0.1602,0.1797,0.1856,0.1797,0.1856,0.1797,0.1894,0.1894,0.2012,0.2051,0.2148,0.2207,0.2148,0.2246,0.2305,0.2344,0.2402,0.2461,0.2559,0.2598,0.2656,0.2656,0.2598,0.2559,0.2344,0.2246,0.2051,0.1797,0.1602,0.1504,0.1406,0.1562,0.1602,0.1797,0.1953,0.2051,0.2148,0.2109,0.2051,0.2051,0.2148,0.2148,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2246,0.2246,0.2305,0.2461,0.2793,0.3008,0.2949,0.3301,0.3555,0.3652,0.3359,0.3203,0.2695,0.2852,0.2695,0.2344,0.1953,0.1699,0.166,0.1602,0.1602,0.1562,0.1504,0.1562,0.1602,0.1504,0.1602,0.166,0.2344,0.3711,0.4805,0.5449,0.2852,0.0605,0.1562,0.1699,0.1562,0.1758,0.1758,0.1758,0.1797,0.1894,0.1953,0.2012,0.2051,0.2051,0.2051,0.2148,0.2207,0.2305,0.2305,0.2402,0.2461,0.2461,0.2461,0.2559,0.2559,0.2559,0.2461,0.2344,0.2246,0.2109,0.1856,0.1602,0.1445,0.1406,0.1504,0.1562,0.1699,0.1953,0.2051,0.2109,0.2148,0.2207,0.2246,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2402,0.2305,0.2305,0.2305,0.2656,0.291,0.3008,0.3203,0.3555,0.3711,0.3555,0.3301,0.2852,0.2793,0.291,0.2461,0.2012,0.1797,0.1699,0.1758,0.1602,0.1602,0.1562,0.1602,0.1602,0.1562,0.1602,0.1758,0.2207,0.3594,0.4805,0.6055,0.4102,0.1113,0.1699,0.2012,0.1797,0.1894,0.1856,0.1953,0.2012,0.2012,0.2051,0.2012,0.2051,0.2051,0.2109,0.2207,0.2305,0.2305,0.2402,0.2344,0.25,0.25,0.2559,0.2559,0.2656,0.2598,0.2656,0.2461,0.2402,0.2148,0.1894,0.166,0.1562,0.1406,0.1504,0.166,0.1797,0.1953,0.2051,0.2148,0.2246,0.2305,0.2305,0.2344,0.2344,0.2402,0.2402,0.2461,0.2461,0.2559,0.2559,0.2559,0.2559,0.2559,0.2559,0.2656,0.2949,0.3047,0.3144,0.3457,0.3809,0.3906,0.3652,0.3359,0.291,0.3106,0.2949,0.2461,0.2051,0.1797,0.1797,0.1758,0.1758,0.1699,0.1758,0.166,0.1699,0.1699,0.1758,0.1856,0.2656,0.4043,0.4941,0.5449,0.25,0.041,0.1309,0.1602,0.1856,0.1953,0.2012,0.2051,0.2051,0.2109,0.2109,0.2246,0.2246,0.2305,0.2305,0.2344,0.2402,0.25,0.25,0.2559,0.2656,0.2754,0.2754,0.2852,0.2852,0.2852,0.291,0.2754,0.2559,0.2344,0.2109,0.1953,0.1797,0.1602,0.1602,0.1758,0.1894,0.2051,0.2207,0.2246,0.2344,0.2402,0.2344,0.2344,0.2402,0.25,0.2461,0.25,0.25,0.2559,0.25,0.2559,0.2461,0.2559,0.25,0.2754,0.3144,0.3242,0.3242,0.3652,0.3945,0.3906,0.3652,0.3301,0.2949,0.3106,0.291,0.2461,0.2051,0.1894,0.1797,0.1797,0.1699,0.166,0.1699,0.1699,0.1699,0.1699,0.1758,0.1953,0.2949,0.4297,0.5059,0.5293,0.1562,0.0352,0.1406,0.1602,0.1953,0.2012,0.2109,0.2109,0.2207,0.2148,0.2207,0.2246,0.2305,0.2305,0.2344,0.2461,0.2559,0.2559,0.2656,0.2754,0.2754,0.2852,0.291,0.3008,0.2949,0.3008,0.291,0.2793,0.2656,0.2461,0.2148,0.2051,0.1856,0.1797,0.1797,0.1894,0.2051,0.2207,0.2305,0.2344,0.2402,0.2402,0.2344,0.2344,0.2402,0.2402,0.2461,0.25,0.2559,0.25,0.25,0.25,0.2461,0.2461,0.25,0.2559,0.2949,0.3047,0.3106,0.3398,0.3809,0.3848,0.3652,0.3398,0.2949,0.3008,0.2852,0.2461,0.2012,0.1758,0.1699,0.1602,0.1602,0.1602,0.1602,0.1602,0.1602,0.166,0.1699,0.1797,0.2402,0.3848,0.4648,0.5098,0.2754,0.0195,0.0996,0.1504,0.1758,0.2012,0.2012,0.2012,0.2051,0.2051,0.2051,0.2109,0.2207,0.2207,0.2305,0.2305,0.2305,0.2402,0.25,0.25,0.2559,0.2598,0.2754,0.2754,0.2793,0.2754,0.2754,0.2656,0.2559,0.2305,0.2109,0.1894,0.1699,0.1562,0.1602,0.1699,0.1797,0.1953,0.2051,0.2148,0.2109,0.2207,0.2148,0.2246,0.2246,0.2344,0.2344,0.2402,0.2344,0.2402,0.2344,0.2344,0.2305,0.2305,0.2305,0.2305,0.2695,0.3008,0.2949,0.3203,0.3594,0.375,0.3555,0.3301,0.2793,0.2754,0.2949,0.25,0.2109,0.1797,0.1758,0.166,0.1602,0.1602,0.1602,0.1602,0.1602,0.166,0.166,0.1758,0.2207,0.3496,0.4551,0.5352,0.3594,0.0352,0.0312,0.1602,0.1758,0.1953,0.1894,0.2051,0.2051,0.2051,0.2109,0.2207,0.2148,0.2207,0.2305,0.2305,0.2305,0.2402,0.2461,0.2559,0.2598,0.2695,0.2754,0.2754,0.2754,0.2754,0.2793,0.2656,0.25,0.2305,0.2109,0.1856,0.1699,0.1504,0.1504,0.1562,0.1699,0.1797,0.2012,0.2051,0.2109,0.2109,0.2148,0.2148,0.2148,0.2207,0.2207,0.2246,0.2305,0.2246,0.2246,0.2246,0.2305,0.2246,0.2305,0.2461,0.2793,0.2949,0.2852,0.3203,0.3457,0.3555,0.3301,0.3047,0.2656,0.2793,0.2598,0.2207,0.1758,0.1602,0.1562,0.1504,0.1406,0.1348,0.1406,0.1348,0.1445,0.1504,0.1504,0.166,0.2461,0.3809,0.4941,0.5547,0.2461,0.0762,0.1602,0.166,0.1504,0.166,0.166,0.166,0.1758,0.1797,0.1856,0.1856,0.1894,0.2051,0.2051,0.2051,0.2109,0.2148,0.2246,0.2305,0.2402,0.2461,0.25,0.2559,0.25,0.2461,0.2344,0.2207,0.2012,0.1797,0.166,0.1562,0.1348,0.1309,0.1348,0.1445,0.1602,0.1797,0.1953,0.2051,0.2051,0.2051,0.2051,0.2148,0.2207,0.2109,0.2207,0.2207,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2461,0.2598,0.3008,0.3008,0.3203,0.3457,0.3711,0.3594,0.3398,0.291,0.2754,0.3008,0.2559,0.2109,0.1797,0.1699,0.166,0.1602,0.1562,0.1602,0.1602,0.166,0.1562,0.1602,0.1602,0.2109,0.3301,0.4648,0.5996,0.4707,0.125,0.1113,0.1953,0.1699,0.1758,0.166,0.1699,0.166,0.1699,0.1758,0.1797,0.1758,0.1797,0.1894,0.1953,0.2012,0.2051,0.2109,0.2246,0.2305,0.2305,0.2344,0.2402,0.25,0.25,0.2461,0.2344,0.2148,0.1953,0.1758,0.1602,0.1348,0.1348,0.1348,0.1504,0.1699,0.1894,0.2051,0.2207,0.2246,0.2207,0.2305,0.2305,0.2305,0.2207,0.2246,0.2148,0.2246,0.2207,0.2207,0.2207,0.2148,0.2246,0.2305,0.2559,0.291,0.2949,0.3144,0.3496,0.3711,0.3652,0.3398,0.3008,0.2754,0.291,0.2559,0.2109,0.1758,0.1699,0.1602,0.1602,0.1602,0.166,0.1699,0.1758,0.166,0.1758,0.1758,0.2109,0.3242,0.4551,0.5391,0.4453,0.0859,0.0312,0.1445,0.166,0.1894,0.1894,0.1894,0.2012,0.2051,0.2109,0.2148,0.2207,0.2305,0.2305,0.2461,0.2461,0.25,0.25,0.2598,0.2598,0.2754,0.2695,0.2754,0.2793,0.291,0.2852,0.2793,0.2559,0.2461,0.2246,0.2012,0.1797,0.1699,0.1699,0.166,0.1797,0.2012,0.2207,0.2305,0.2344,0.2344,0.2461,0.2344,0.2461,0.2402,0.2461,0.2461,0.2461,0.2461,0.25,0.25,0.25,0.2461,0.25,0.2793,0.3106,0.3144,0.3106,0.3711,0.3848,0.375,0.3457,0.3008,0.2852,0.3106,0.2656,0.2207,0.1856,0.1797,0.1699,0.1602,0.1602,0.1602,0.1602,0.1602,0.1602,0.166,0.1699,0.2148,0.3359,0.4453,0.5254,0.4043,0.0645,0.0352,0.1406,0.166,0.1953,0.1953,0.2012,0.1953,0.2051,0.2051,0.2148,0.2207,0.2246,0.2305,0.2402,0.2402,0.25,0.2559,0.2598,0.2598,0.2695,0.2754,0.2754,0.2852,0.2852,0.2793,0.2754,0.2559,0.2344,0.2207,0.1953,0.1758,0.1602,0.1602,0.1602,0.1797,0.1953,0.2051,0.2148,0.2207,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2344,0.2461,0.25,0.291,0.3008,0.3008,0.3301,0.3711,0.3809,0.3555,0.3301,0.2793,0.2949,0.2793,0.2402,0.2012,0.1758,0.166,0.1602,0.1602,0.1562,0.1504,0.1602,0.1602,0.166,0.166,0.1758,0.2246,0.3711,0.4609,0.5098,0.2949,0.0195,0.0957,0.1445,0.1699,0.1894,0.1894,0.1953,0.2012,0.2051,0.2051,0.2109,0.2207,0.2246,0.2305,0.2305,0.2305,0.2344,0.2461,0.25,0.2559,0.2559,0.2695,0.2695,0.2754,0.2754,0.2754,0.2598,0.25,0.2305,0.2051,0.1856,0.1699,0.1562,0.1504,0.1602,0.1797,0.1894,0.1953,0.2109,0.2109,0.2148,0.2148,0.2148,0.2148,0.2246,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2402,0.2695,0.3008,0.2949,0.3242,0.3652,0.3848,0.3652,0.3457,0.3008,0.2852,0.3047,0.2598,0.2148,0.1797,0.1758,0.166,0.166,0.1602,0.1602,0.1602,0.1602,0.1602,0.166,0.1602,0.2051,0.3359,0.4453,0.5195,0.4004,0.0645,0.0449,0.1504,0.1699,0.1856,0.1894,0.1953,0.2012,0.2051,0.2051,0.2051,0.2109,0.2207,0.2246,0.2305,0.2305,0.2402,0.2461,0.2559,0.2559,0.2656,0.2695,0.2852,0.2793,0.291,0.2793,0.2754,0.2598,0.2461,0.2207,0.2012,0.1758,0.1602,0.1602,0.1699,0.1894,0.2012,0.2109,0.2207,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2402,0.2402,0.25,0.2461,0.25,0.2402,0.2461,0.25,0.2598,0.2949,0.3047,0.3047,0.3398,0.3711,0.375,0.3594,0.3359,0.2793,0.3008,0.2852,0.25,0.2051,0.1797,0.1797,0.1699,0.166,0.1602,0.1602,0.1562,0.1602,0.1562,0.1562,0.166,0.2402,0.375,0.4844,0.5449,0.2793,0.0645,0.1406,0.1602,0.166,0.1699,0.166,0.1758,0.1699,0.1856,0.1894,0.1953,0.1953,0.2051,0.2109,0.2246,0.2246,0.2344,0.2344,0.2402,0.25,0.25,0.25,0.2559,0.2598,0.2598,0.2559,0.2461,0.2246,0.2051,0.1797,0.1562,0.1348,0.1348,0.1406,0.1602,0.1758,0.1856,0.2051,0.2109,0.2207,0.2148,0.2109,0.2109,0.2207,0.2148,0.2246,0.2246,0.2344,0.2305,0.2305,0.2344,0.2402,0.2461,0.2695,0.3008,0.3008,0.3144,0.3555,0.375,0.3652,0.3398,0.3008,0.291,0.3008,0.2598,0.2207,0.1856,0.1699,0.1699,0.166,0.1602,0.1562,0.1602,0.1602,0.1602,0.1758,0.1797,0.2109,0.3242,0.4609,0.5996,0.4805,0.1348,0.1152,0.1894,0.166,0.1797,0.1797,0.1699,0.1797,0.1797,0.1797,0.1797,0.1953,0.2012,0.2051,0.2109,0.2148,0.2207,0.2207,0.2246,0.2305,0.2402,0.2402,0.2402,0.2402,0.2461,0.2344,0.2305,0.2051,0.1856,0.166,0.1445,0.1211,0.1113,0.1152,0.125,0.1406,0.1602,0.1758,0.1856,0.2012,0.2109,0.2109,0.2109,0.2109,0.2109,0.2148,0.2109,0.2246,0.2246,0.2305,0.2246,0.2207,0.2246,0.2559,0.2793,0.2852,0.3047,0.3457,0.3711,0.3496,0.3301,0.2852,0.2754,0.291,0.2559,0.2109,0.1797,0.1699,0.1602,0.1602,0.1602,0.1602,0.1602,0.1562,0.166,0.1602,0.166,0.2109,0.3398,0.4492,0.5508,0.4043,0.0762,0.0508,0.1445,0.1699,0.1894,0.1894,0.1953,0.2012,0.2109,0.2109,0.2148,0.2207,0.2207,0.2246,0.2246,0.2305,0.2344,0.2402,0.25,0.2559,0.2656,0.2754,0.2754,0.2754,0.2754,0.2754,0.2656,0.2559,0.2344,0.2148,0.1953,0.1797,0.1602,0.166,0.1758,0.1894,0.2012,0.2109,0.2148,0.2207,0.2305,0.2246,0.2207,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2305,0.2344,0.2598,0.3008,0.3008,0.3203,0.3555,0.375,0.3652,0.3398,0.2949,0.2754,0.291,0.2598,0.2148,0.1797,0.1699,0.1602,0.1602,0.1562,0.1504,0.1406,0.1504,0.1445,0.1562,0.1562,0.1856,0.3008,0.4258,0.5,0.4356,0.0957,0.0195,0.1309,0.1445,0.1758,0.1797,0.1856,0.1856,0.1894,0.2012,0.2051,0.2051,0.2148,0.2207,0.2246,0.2305,0.2344,0.2344,0.2461,0.25,0.2559,0.2656,0.2754,0.2793,0.2754,0.2793,0.2754,0.2656,0.2402,0.2207,0.2012,0.1758,0.1602,0.1602,0.1602,0.1758,0.1797,0.2012,0.2051,0.2148,0.2207,0.2207,0.2148,0.2207,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2246,0.2305,0.2695,0.3008,0.3008,0.3203,0.3594,0.3809,0.3594,0.3398,0.291,0.2793,0.2949,0.2598,0.2148,0.1797,0.1699,0.1602,0.1562,0.1562,0.1504,0.1562,0.1562,0.1602,0.1602,0.1602,0.2051,0.3242,0.4356,0.5156,0.3945,0.0605,0.0312,0.1348,0.1602,0.1797,0.1894,0.1894,0.2012,0.2051,0.2109,0.2207,0.2246,0.2207,0.2246,0.2246,0.2246,0.2305,0.2402,0.2461,0.2559,0.2656,0.2754,0.2754,0.2754,0.2754,0.2754,0.2598,0.25,0.2305,0.2051,0.1856,0.1602,0.1562,0.1504,0.1602,0.1758,0.1894,0.2012,0.2109,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2344,0.2793,0.3008,0.3008,0.3301,0.3711,0.3848,0.3594,0.3359,0.2852,0.2754,0.2949,0.2559,0.2109,0.1797,0.1758,0.166,0.1602,0.1602,0.1602,0.1562,0.1562,0.1602,0.1602,0.1758,0.2402,0.3652,0.4609,0.5293,0.3398,0.0449,0.1055,0.1562,0.1758,0.1953,0.1953,0.2012,0.2051,0.2148,0.2148,0.2246,0.2246,0.2305,0.2305,0.2402,0.2402,0.2461,0.25,0.2598,0.2695,0.2656,0.2754,0.2754,0.2793,0.2852,0.2754,0.2695,0.2559,0.2344,0.2207,0.2012,0.1797,0.1602,0.166,0.1699,0.1856,0.2051,0.2148,0.2148,0.2207,0.2246,0.2305,0.2305,0.2246,0.2305,0.2344,0.2402,0.2305,0.2344,0.2402,0.2461,0.2402,0.2754,0.3008,0.3008,0.3203,0.3652,0.375,0.3809,0.3398,0.3047,0.2793,0.3008,0.2695,0.2344,0.1953,0.1797,0.1797,0.1758,0.1699,0.166,0.1602,0.1602,0.1699,0.1699,0.1699,0.2012,0.3203,0.4394,0.5547,0.5606,0.1445,0.0898,0.1856,0.1758,0.1953,0.1953,0.1894,0.1894,0.2012,0.2051,0.2109,0.2207,0.2207,0.2305,0.2305,0.2344,0.2402,0.2559,0.2559,0.2598,0.2598,0.2754,0.2754,0.2793,0.2793,0.2793,0.2598,0.2559,0.2344,0.2109,0.1856,0.1699,0.1602,0.1602,0.166,0.1894,0.2051,0.2109,0.2305,0.2305,0.2344,0.2344,0.2402,0.2344,0.25,0.2461,0.25,0.25,0.2559,0.2559,0.25,0.2461,0.2695,0.2949,0.3203,0.3047,0.3457,0.375,0.3906,0.3652,0.3398,0.2949,0.3144,0.3008,0.2598,0.2148,0.1953,0.1797,0.1699,0.1699,0.1699,0.1699,0.1758,0.1758,0.1699,0.1856,0.1797,0.2598,0.3809,0.5195,0.6094,0.3711,0.1309,0.2051,0.2109,0.1797,0.1953,0.1894,0.1894,0.2051,0.1894,0.2012,0.2051,0.2051,0.2148,0.2148,0.2305,0.2305,0.2402,0.2305,0.25,0.2559,0.2559,0.2559,0.2559,0.2598,0.2598,0.25,0.2344,0.2148,0.1953,0.1758,0.1602,0.1348,0.1348,0.1406,0.1562,0.1758,0.1953,0.2051,0.2109,0.2207,0.2207,0.2246,0.2246,0.2246,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2461,0.2754,0.3008,0.3008,0.3301,0.3652,0.3809,0.3594,0.3398,0.2949,0.2852,0.3008,0.2598,0.2148,0.1856,0.1856,0.1797,0.1699,0.166,0.166,0.1602,0.1699,0.1699,0.1797,0.1797,0.2344,0.3594,0.4805,0.5801,0.4199,0.0898,0.0801,0.1602,0.1758,0.2012,0.1953,0.2012,0.2051,0.2109,0.2148,0.2207,0.2246,0.2305,0.2305,0.2402,0.2461,0.2559,0.2559,0.2598,0.2656,0.2695,0.2754,0.291,0.2949,0.291,0.2852,0.2793,0.2695,0.25,0.2246,0.2051,0.1797,0.1699,0.1758,0.1856,0.2051,0.2305,0.2402,0.2461,0.2559,0.25,0.25,0.2402,0.2402,0.2402,0.2461,0.2461,0.2559,0.2559,0.2559,0.2559,0.2598,0.291,0.3203,0.3301,0.3457,0.3809,0.4004,0.3906,0.3652,0.3203,0.3008,0.3144,0.2852,0.2402,0.2051,0.1953,0.1797,0.1797,0.1758,0.1797,0.1758,0.1758,0.1758,0.1758,0.1758,0.2012,0.3144,0.4453,0.5254,0.4551,0.1211,0.041,0.1406,0.166,0.2012,0.2012,0.2051,0.2051,0.2148,0.2148,0.2305,0.2305,0.2344,0.2344,0.2461,0.2461,0.25,0.2559,0.2656,0.2695,0.2754,0.2793,0.2793,0.291,0.291,0.291,0.2793,0.2754,0.25,0.2305,0.2051,0.1856,0.1699,0.166,0.166,0.1797,0.2012,0.2109,0.2148,0.2207,0.2246,0.2246,0.2246,0.2305,0.2246,0.2305,0.2305,0.2305,0.2305,0.2344,0.2402,0.25,0.2598,0.2949,0.3106,0.3144,0.3496,0.375,0.3848,0.3457,0.3203,0.2793,0.3008,0.2793,0.2402,0.1953,0.1797,0.166,0.1602,0.1562,0.1562,0.1504,0.1504,0.1562,0.1602,0.1602,0.1758,0.25,0.3906,0.4746,0.5098,0.2305,0.0254,0.1211,0.1504,0.1797,0.1894,0.2012,0.2012,0.2051,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2305,0.2344,0.2461,0.2461,0.2559,0.2656,0.2754,0.2754,0.2754,0.2695,0.2754,0.2695,0.2559,0.2344,0.2246,0.2012,0.1797,0.1602,0.1504,0.1504,0.166,0.1797,0.1953,0.2012,0.2051,0.2109,0.2109,0.2148,0.2207,0.2148,0.2246,0.2305,0.2305,0.2344,0.2344,0.2402,0.2344,0.2461,0.2793,0.3008,0.3008,0.3359,0.3711,0.3906,0.3711,0.3457,0.3008,0.291,0.3008,0.2559,0.2109,0.1797,0.1699,0.166,0.1602,0.1562,0.1602,0.1562,0.1602,0.1602,0.1602,0.1699,0.2148,0.3496,0.4492,0.5195,0.3809,0.0547,0.041,0.1406,0.1699,0.1953,0.2051,0.2051,0.2051,0.2109,0.2148,0.2207,0.2246,0.2246,0.2246,0.2305,0.2305,0.2344,0.2402,0.2559,0.2559,0.2656,0.2695,0.2754,0.2754,0.2852,0.2754,0.2695,0.2559,0.2344,0.2148,0.1953,0.1602,0.1602,0.1602,0.1602,0.1758,0.1953,0.2051,0.2109,0.2246,0.2207,0.2305,0.2246,0.2246,0.2246,0.2305,0.2305,0.2305,0.2246,0.2305,0.2305,0.2344,0.2656,0.291,0.2793,0.3106,0.3496,0.3711,0.3496,0.3301,0.2852,0.2754,0.2949,0.25,0.2012,0.166,0.1602,0.1504,0.1406,0.1445,0.1445,0.1406,0.1504,0.1406,0.1445,0.1504,0.1894,0.3144,0.4394,0.5508,0.4043,0.0762,0.125,0.1699,0.1602,0.1797,0.1797,0.1797,0.1797,0.1953,0.2012,0.1953,0.2012,0.2051,0.2051,0.2148,0.2207,0.2305,0.2246,0.2461,0.2461,0.25,0.25,0.2598,0.2559,0.2559,0.2559,0.2461,0.2305,0.2051,0.1797,0.166,0.1445,0.1348,0.1504,0.1602,0.166,0.1856,0.2051,0.2109,0.2246,0.2305,0.2305,0.2246,0.2305,0.2305,0.2344,0.2402,0.2402,0.2305,0.2344,0.2344,0.2461,0.25,0.291,0.3008,0.2949,0.3496,0.3809,0.3848,0.3496,0.3242,0.2852,0.3008,0.2852,0.2461,0.2012,0.1856,0.1797,0.1699,0.1602,0.166,0.1602,0.1562,0.1602,0.1602,0.1602,0.1758,0.2598,0.4102,0.5352,0.5957,0.2559,0.1152,0.1953,0.1699,0.166,0.1758,0.1699,0.1758,0.1797,0.1797,0.1797,0.1894,0.1894,0.1894,0.2051,0.2051,0.2051,0.2051,0.2207,0.2207,0.2305,0.2305,0.2344,0.2402,0.2461,0.2402,0.2305,0.2148,0.2012,0.1797,0.1602,0.1348,0.125,0.1211,0.1348,0.1504,0.166,0.1894,0.2012,0.2051,0.2109,0.2148,0.2207,0.2246,0.2207,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2402,0.2695,0.291,0.291,0.3301,0.3652,0.375,0.3457,0.3301,0.2754,0.3008,0.2852,0.2461,0.2012,0.1797,0.1797,0.1699,0.1602,0.1699,0.166,0.1699,0.1699,0.1797,0.1797,0.1758,0.2559,0.3945,0.4941,0.5449,0.2656,0.041,0.125,0.1504,0.1797,0.1894,0.2012,0.2051,0.2051,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2305,0.2402,0.25,0.2559,0.2598,0.2656,0.2695,0.2754,0.2793,0.2793,0.2793,0.2754,0.2656,0.2461,0.2246,0.2051,0.1856,0.166,0.166,0.166,0.1797,0.1953,0.2051,0.2148,0.2246,0.2246,0.2305,0.2305,0.2305,0.2305,0.2305,0.2305,0.2246,0.2305,0.2344,0.2402,0.2402,0.2598,0.2949,0.3008,0.3106,0.3457,0.3711,0.3809,0.3457,0.3144,0.2754,0.3008,0.2695,0.2305,0.1856,0.166,0.1602,0.1602,0.1562,0.1562,0.1602,0.1602,0.1602,0.1602,0.1602,0.1797,0.2754,0.4102,0.4941,0.5254,0.1758,0.041,0.125,0.1504,0.1797,0.1856,0.1856,0.1856,0.1953,0.1953,0.2051,0.2148,0.2207,0.2246,0.2246,0.2305,0.2344,0.2402,0.2461,0.2559,0.2559,0.2598,0.2695,0.2754,0.2754,0.2754,0.2656,0.2559,0.2402,0.2148,0.1894,0.1758,0.1602,0.1602,0.1602,0.1758,0.1856,0.2012,0.2051,0.2109,0.2148,0.2207,0.2246,0.2207,0.2246,0.2246,0.2305,0.2305,0.2305,0.2344,0.2344,0.2305,0.2559,0.2852,0.2949,0.3008,0.3496,0.3711,0.375,0.3457,0.3106,0.2695,0.2852,0.2656,0.2148,0.1758,0.1602,0.1562,0.1504,0.1445,0.1406,0.1406,0.1445,0.1504,0.1562,0.1602,0.1758,0.2793,0.4043,0.4844,0.5098,0.1504,0.041,0.1309,0.1504,0.1797,0.1856,0.1894,0.1953,0.2012,0.2051,0.2051,0.2109,0.2148,0.2207,0.2305,0.2344,0.2402,0.25,0.2559,0.2598,0.2559,0.2656,0.2695,0.2754,0.2793,0.2754,0.2695,0.2598,0.2461,0.2305,0.2051,0.1797,0.166,0.1602,0.166,0.1797,0.1894,0.2051,0.2109,0.2148,0.2207,0.2246,0.2207,0.2305,0.2344,0.2344,0.2461,0.2344,0.2402,0.2402,0.2344,0.2402,0.2559,0.291,0.3047,0.3008,0.3398,0.3711,0.3809,0.3496,0.3242,0.2793,0.3008,0.2754,0.2305,0.1894,0.1699,0.166,0.1602,0.1602,0.1562,0.1602,0.1602,0.1602,0.1602,0.166,0.1758,0.2559,0.3945,0.4746,0.5195,0.2402,0.0352,0.1309,0.1562,0.1797,0.1856,0.1953,0.2012,0.1953,0.2051,0.2051,0.2109,0.2207,0.2246,0.2246,0.2246,0.2305,0.2305,0.2402,0.25,0.2461,0.2559,0.2598,0.2695,0.2695,0.2754,0.2695,0.2559,0.2402,0.2246,0.2012,0.1758,0.1602,0.1562,0.1562,0.166,0.1797,0.2012,0.2109,0.2109,0.2148,0.2148,0.2207,0.2148,0.2305,0.2246,0.2305,0.2305,0.2344,0.2344,0.2344,0.2344,0.2656,0.2949,0.3008,0.3047,0.3457,0.375,0.3809,0.3496,0.3203,0.2793,0.3008,0.2754,0.2246,0.1953,0.1797,0.166,0.1562,0.1504,0.1504,0.1562,0.1445,0.1445,0.1504,0.1602,0.1758,0.2559,0.3848,0.5059,0.5547,0.2109,0.0762,0.166,0.1602,0.1797,0.1797,0.1797,0.1894,0.2012,0.2051,0.2012,0.2051,0.2051,0.2148,0.2109,0.2246,0.2305,0.2344,0.2402,0.2559,0.25,0.2559,0.2598,0.2695,0.2754,0.2598,0.2461,0.2305,0.2148,0.2012,0.1758,0.1602,0.1562,0.1504,0.1602,0.1758,0.1953,0.2051,0.2109,0.2207,0.2305,0.2305,0.2305,0.2246,0.2305,0.2305,0.2344,0.2305,0.2305,0.2305,0.2344,0.2461,0.2695,0.3008,0.3047,0.3203,0.3555,0.3809,0.3711,0.3496,0.3047,0.291,0.3008,0.2754,0.2246,0.1953,0.1758,0.1758,0.166,0.1699,0.1602,0.1602,0.166,0.1699,0.1602,0.1758,0.2012,0.3047,0.4394,0.5898,0.625,0.1894,0.1309,0.2148,0.1856,0.1894,0.1894,0.1953,0.1953,0.1856,0.1894,0.2012,0.2051,0.2051,0.2012,0.2051,0.2148,0.2109,0.2051,0.2207,0.2305,0.2305,0.2402,0.25,0.2559,0.2461,0.2461,0.2344,0.2148,0.1953,0.1758,0.1562,0.1406,0.1348,0.1348,0.1504,0.166,0.1856,0.2012,0.2109,0.2109,0.2207,0.2305,0.2246,0.2246,0.2305,0.2246,0.2305,0.2305,0.2402,0.2461,0.2461,0.25,0.2695,0.3047,0.3047,0.3203,0.3496,0.375,0.3711,0.3555,0.3144,0.291,0.3008,0.2754,0.2246,0.1953,0.1797,0.1797,0.166,0.1602,0.1602,0.1602,0.166,0.1758,0.1797,0.1758,0.2109,0.3203,0.4492,0.5547,0.5703,0.1445,0.0703,0.1602,0.1699,0.1953,0.2012,0.2012,0.2051,0.2051,0.2148,0.2207,0.2246,0.2305,0.2305,0.2344,0.2402,0.25,0.2559,0.2598,0.2559,0.2695,0.2754,0.2793,0.2852,0.2793,0.2852,0.2754,0.2559,0.2402,0.2207,0.2012,0.1758,0.166,0.166,0.1797,0.1856,0.2051,0.2207,0.2305,0.2305,0.2402,0.2402],"peaks":[15,99,184,268,350,430,514,596,678,760,842,923,1005,1087,1168,1249,1330,1412,1499,1576,1656,1737,1817,1901,1981,2058,2135,2218,2297,2380,2460,2541,2623,2704,2784,2864,2950,3029,3112,3194,3280,3357,3442,3523,3606,3689,3768,3859,3939,4021,4105,4188,4271,4356,4438,4522,4604,4690,4771,4861,4941,5023,5105,5193,5277,5362,5446,5531,5617,5702,5785,5870,5953,6037,6124,6206,6290,6373,6455,6543,6622,6702,6787,6871,6952,7033,7112,7198,7278,7358,7442,7523,7604,7686,7767,7848,7930,8012,8093,8173,8252,8336],"median":91.5}}, B = D.bidmc, FS = B.fs;
+
+// ------------------------------------------------------------ 1: what heart rhythm tells us
+function tells(g, t) {
+  const beat = pulse01(clock() * 72 / 60);
+  heart(g, 800, 150, 150 * (1 + 0.08 * beat), RED);
+  const BX = [['exertion and recovery', 'fitness'], ['sleep depth', 'sleep'], ['autonomic stress', 'stress'], ['irregular rhythms', 'disease']];
+  BX.forEach(([q, kind], i) => {
+    const cx = 230 + i * 380, u = clamp01((t - 0.3 - 0.5 * i) / 0.5);
+    arrow(g, 800 + (cx - 800) * 0.1, 225, cx, 318, u, { col: '#7a8ea8' });
+    const k = el(g, 'g', { opacity: u });
+    el(k, 'rect', { x: cx - 170, y: 330, width: 340, height: 160, rx: 14, fill: '#f6f8fb', stroke: '#d4dbe5', 'stroke-width': 2 });
+    label(k, cx, 402, q, { 'font-size': 28, 'font-weight': 700 });
+    label(k, cx, 448, kind, { 'font-size': 23, fill: DEEP, 'font-weight': 700 });
+  });
+  const b = el(g, 'g', { opacity: clamp01((t - 2.4) / 0.4) });
+  bottom(b, 'Measured continuously through the day, heart rhythm reflects all four.', 640);
+}
+
+// ------------------------------------------------------------ 2: four ways to sense a heartbeat, each drawn as a short synthetic glyph of its signal
+const ecgAt = p => { p = ((p % 1) + 1) % 1; return 0.12 * Math.exp(-(((p - 0.15) / 0.025) ** 2)) - 0.12 * Math.exp(-(((p - 0.27) / 0.008) ** 2)) +
+  1.0 * Math.exp(-(((p - 0.3) / 0.009) ** 2)) - 0.25 * Math.exp(-(((p - 0.33) / 0.01) ** 2)) + 0.25 * Math.exp(-(((p - 0.55) / 0.04) ** 2)); };
+const pcgAt = (p, i) => { p = ((p % 1) + 1) % 1; const s = Math.sin(i * 1.7) * Math.sin(i * 0.53);
+  return s * (Math.exp(-(((p - 0.3) / 0.025) ** 2)) + 0.7 * Math.exp(-(((p - 0.62) / 0.02) ** 2))); };
+const bcgAt = p => { p = ((p % 1) + 1) % 1; return Math.sin(2 * Math.PI * (p - 0.3) * 4) * Math.exp(-(((p - 0.42) / 0.1) ** 2)); };
+const GLYPH = { ecg: (p, i) => ecgAt(p), ppg: (p, i) => pulse01(p) - 0.4, pcg: pcgAt, bcg: (p, i) => bcgAt(p) };
+function glyph(g, kind, x, y, w, h, col, u = 1) {
+  let d = ''; const n = Math.floor(400 * u);
+  for (let i = 0; i < n; i++) { const p = i / 400 * 2.6, v = GLYPH[kind](p, i); d += (i ? 'L' : 'M') + (x + i / 400 * w).toFixed(1) + ',' + (y - v * h).toFixed(1); }
+  if (d) el(g, 'path', { d, fill: 'none', stroke: col, 'stroke-width': 3, 'stroke-linejoin': 'round' });
+}
+function modalities(g, t) {
+  const M = [['ecg', 'electrical activity', 'ECG', 'electrodes on the chest', DEEP],
+    ['ppg', 'blood volume', 'PPG', 'light into the wrist or finger', RED],
+    ['pcg', 'heart sounds', 'phonocardiography', 'a microphone on the chest', PUR],
+    ['bcg', 'body movement', 'ballistocardiography, radar', 'a mattress sensor, radio waves', '#56657a']];
+  M.forEach(([kind, what, name, how, col], i) => {
+    const cx = 230 + i * 380, u = clamp01((t - 0.5 * i) / 0.5), k = el(g, 'g', { opacity: Math.min(1, u * 2) });
+    const hot = i < 2 && t >= 2.4;
+    el(k, 'rect', { x: cx - 175, y: 90, width: 350, height: 470, rx: 14, fill: hot ? '#fff' : '#f6f8fb', stroke: hot ? col : '#d4dbe5', 'stroke-width': hot ? 4 : 2 });
+    label(k, cx, 150, what, { 'font-size': 29, 'font-weight': 700, fill: col });
+    glyph(k, kind, cx - 140, 270, 280, kind === 'ecg' ? 90 : 70, col, u);
+    label(k, cx, 410, name, { 'font-size': 25, 'font-weight': 700 });
+    label(k, cx, 450, how, { 'font-size': 21, fill: '#444' });
+  });
+  const b = el(g, 'g', { opacity: clamp01((t - 2.4) / 0.4) });
+  label(b, 420, 600, 'the clinical gold standard', { 'font-size': 23, 'font-weight': 700, fill: DEEP });
+  label(b, 610, 600, 'in nearly every consumer wearable', { 'font-size': 23, 'font-weight': 700, fill: RED, 'text-anchor': 'start' });
+  bottom(b, 'This chapter is about PPG, which works through the wrist or finger without electrodes.', 690);
+}
+
+// ------------------------------------------------------------ 3 to 7: where each signal comes from. One heartbeat, slowed down to CYC seconds, drives a
+// schematic heart (atria above, ventricles below, the valves between them and at the aorta) and the signal of one sensing method, drawn over two beats.
+// Timing within a beat (phase 0 to 1): P wave 0.15, QRS 0.3, T wave 0.55; the valves between atria and ventricles close at 0.31 (first sound), the
+// aortic valve opens 0.36 to 0.6 and closes at 0.6 (second sound); the pulse reaches the fingertip about 0.2 of a beat after the heart ejects.
+const CYC = 2.2, bump = (p, a, b) => (p > a && p < b) ? Math.sin(Math.PI * (p - a) / (b - a)) : 0;
+const beatPh = (span = 2) => (clock() / CYC) % span;
+function heartX(g, cx, cy, o = {}) {
+  const p = o.p % 1, glowA = o.elec ? bump(p, 0.1, 0.24) : 0, glowV = o.elec ? Math.max(bump(p, 0.27, 0.37), 0.35 * bump(p, 0.48, 0.62)) : 0;
+  const sqA = bump(p, 0.18, 0.31), sqV = bump(p, 0.33, 0.6), avShut = p > 0.31 && p < 0.6, aoOpen = p > 0.36 && p < 0.6;
+  el(g, 'path', { d: `M${cx + 20},${cy - 80} V${cy - 175} Q${cx + 20},${cy - 215} ${cx + 70},${cy - 205} Q${cx + 125},${cy - 195} ${cx + 125},${cy - 130}`, fill: 'none', stroke: '#c62f2f', 'stroke-width': 26, 'stroke-linecap': 'round' });
+  label(g, cx + 160, cy - 140, 'aorta', { 'font-size': 19, fill: '#8d1f1f', 'text-anchor': 'start' });
+  el(g, 'path', { d: `M${cx},${cy + 170} C${cx - 185},${cy + 40} ${cx - 175},${cy - 135} ${cx - 62},${cy - 130} C${cx - 25},${cy - 128} ${cx},${cy - 105} ${cx},${cy - 92} C${cx},${cy - 105} ${cx + 25},${cy - 128} ${cx + 62},${cy - 130} C${cx + 175},${cy - 135} ${cx + 185},${cy + 40} ${cx},${cy + 170} Z`, fill: '#f6d5cf', stroke: '#c96a5f', 'stroke-width': 3 });
+  const ch = (x, y, rx, ry, glow, sq) => { el(g, 'ellipse', { cx: x, cy: y, rx: rx * (1 - 0.12 * sq), ry: ry * (1 - 0.18 * sq), fill: '#e39a90' });
+    if (glow > 0) el(g, 'ellipse', { cx: x, cy: y, rx: rx * (1 - 0.12 * sq), ry: ry * (1 - 0.18 * sq), fill: '#ffcf33', opacity: 0.85 * glow }); };
+  ch(cx - 62, cy - 72, 48, 32, glowA, sqA); ch(cx + 62, cy - 72, 48, 32, glowA, sqA);
+  ch(cx - 56, cy + 32, 56, 84, glowV, sqV); ch(cx + 58, cy + 32, 60, 90, glowV, sqV);
+  if (o.names) { label(g, cx, cy - 66, 'atria', { 'font-size': 18, 'font-weight': 700, fill: '#6b2a22' }); label(g, cx, cy + 40, 'ventricles', { 'font-size': 18, 'font-weight': 700, fill: '#6b2a22' }); }
+  // valves: between atria and ventricles (flat when shut), and at the base of the aorta (open while blood is ejected)
+  const vcol = o.valves ? '#222' : '#9a5a50', vw = o.valves ? 5 : 3;
+  [-60, 60].forEach(dx => { const x = cx + dx, y = cy - 38;
+    if (avShut) el(g, 'line', { x1: x - 26, x2: x + 26, y1: y, y2: y, stroke: vcol, 'stroke-width': vw, 'stroke-linecap': 'round' });
+    else [-1, 1].forEach(sg => el(g, 'line', { x1: x + sg * 26, x2: x + sg * 8, y1: y, y2: y + 16, stroke: vcol, 'stroke-width': vw, 'stroke-linecap': 'round' })); });
+  if (aoOpen) [-1, 1].forEach(sg => el(g, 'line', { x1: cx + 20 + sg * 13, x2: cx + 20 + sg * 6, y1: cy - 88, y2: cy - 108, stroke: vcol, 'stroke-width': vw, 'stroke-linecap': 'round' }));
+  else el(g, 'line', { x1: cx + 7, x2: cx + 33, y1: cy - 90, y2: cy - 90, stroke: vcol, 'stroke-width': vw, 'stroke-linecap': 'round' });
+  if (o.elec) { el(g, 'circle', { cx: cx - 100, cy: cy - 98, r: 9, fill: bump(p, 0.08, 0.16) > 0 ? '#ffcf33' : '#b8860b', stroke: '#6b4e00', 'stroke-width': 2 });
+    el(g, 'circle', { cx, cy: cy - 30, r: 8, fill: bump(p, 0.22, 0.29) > 0 ? '#ffcf33' : '#b8860b', stroke: '#6b4e00', 'stroke-width': 2 }); }
+}
+// a panel that sweeps across two beats, with the previous sweep fading out; f(phase) gives the signal, marks label events on the first beat
+function sweep(g, f, col, title, o = {}) {
+  const span = o.span || 2, X = 760, W = 790, Y = 190, H = o.h || 330, ph = beatPh(span), lo = o.lo == null ? -0.5 : o.lo, hi = o.hi == null ? 1.15 : o.hi;
+  const a = frame(g, { x: X, y: Y, w: W, h: H, x0: 0, x1: span, y0: lo, y1: hi, noyl: true, yt: [], xt: [] });
+  el(g, 'text', { x: X, y: Y - 22, 'font-size': 23, 'font-weight': 700, fill: col }, title);
+  const ps = [...Array(400 * span + 1)].map((_, i) => i / 400);
+  if (o.ref) trace(g, i => ps[i], ps.map(o.ref), a.sx, a.sy, '#9a9a9a', { w: 2, dash: '6 5', b: ph });
+  trace(g, i => ps[i], ps.map(f), a.sx, a.sy, col, { w: 3, a: ph + 0.08, opacity: 0.2 });
+  trace(g, i => ps[i], ps.map(f), a.sx, a.sy, col, { w: 3.5, b: ph });
+  el(g, 'circle', { cx: a.sx(ph), cy: a.sy(f(ph)), r: 8, fill: col, stroke: '#fff', 'stroke-width': 2 });
+  (o.marks || []).forEach(([q, text, dy]) => { if (ph > q + 0.03 || ph < 0.02) label(g, a.sx(q), a.sy(f(q)) + (dy || -22), text, Object.assign({ 'font-size': 20, 'font-weight': 700, fill: '#333' }, halo)); });
+  label(g, X + W / 2, Y + H + 38, o.foot || 'two heartbeats, slowed down', { 'font-size': 19, fill: '#666' });
+  return a;
+}
+function srcECG(g) {
+  const p = beatPh(); heartX(g, 330, 400, { p, elec: true, names: true });
+  label(g, 212, 290, 'SA node', { 'font-size': 18, 'font-weight': 700, fill: '#6b4e00', 'text-anchor': 'end' });
+  el(g, 'text', Object.assign({ x: 346, y: 376, 'font-size': 18, 'font-weight': 700, fill: '#6b4e00' }, halo, { 'stroke-width': 4 }), 'AV node');
+  [[180, 610], [480, 610]].forEach(([x, y]) => { el(g, 'circle', { cx: x, cy: y, r: 16, fill: '#d9dde3', stroke: '#5a6472', 'stroke-width': 3 }); el(g, 'line', { x1: x, y1: y + 16, x2: x, y2: y + 46, stroke: '#5a6472', 'stroke-width': 3 }); });
+  label(g, 330, 680, 'electrodes on the skin pick up the electrical wave', { 'font-size': 19, fill: '#555' });
+  sweep(g, ecgAt, DEEP, 'voltage between the electrodes (ECG)', { lo: -0.35, marks: [[0.15, 'P: atria'], [0.3, 'QRS: ventricles', -20], [0.55, 'T: recovery']] });
+}
+const ppgAt = q => pulse01(q - 0.42) - 0.3;
+function srcPPG(g) {
+  const p = beatPh(), q = p % 1; heartX(g, 300, 400, { p });
+  // an artery from the aorta down the arm to the fingertip, with the pulse travelling along it
+  const P0 = [425, 270], P1 = [560, 300], P2 = [640, 560];
+  const path = `M${P0[0]},${P0[1]} Q${P1[0]},${P1[1]} ${P2[0]},${P2[1]}`;
+  el(g, 'path', { d: path, fill: 'none', stroke: '#e07b70', 'stroke-width': 10, 'stroke-linecap': 'round' });
+  const u = clamp01((q - 0.36) / 0.24), bx = (1 - u) ** 2 * P0[0] + 2 * (1 - u) * u * P1[0] + u * u * P2[0], by = (1 - u) ** 2 * P0[1] + 2 * (1 - u) * u * P1[1] + u * u * P2[1];
+  if (q > 0.36 && q < 0.66) el(g, 'circle', { cx: bx, cy: by, r: 16, fill: '#c62f2f' });
+  el(g, 'ellipse', { cx: 655, cy: 600, rx: 34, ry: 48, fill: '#f2cdb9', stroke: '#d9a68f', 'stroke-width': 3 });
+  el(g, 'rect', { x: 618, y: 640, width: 74, height: 22, rx: 6, fill: '#3a4250' }); el(g, 'rect', { x: 645, y: 636, width: 20, height: 6, fill: GREEN_LED });
+  label(g, 655, 690, 'light sensor at the fingertip', { 'font-size': 19, fill: '#555' });
+  sweep(g, ppgAt, RED, 'blood volume under the sensor (PPG)', { ref: q2 => 0.6 * ecgAt(q2), marks: [[0.62, 'pulse arrives', -20]], foot: 'two heartbeats, slowed down; dashed: ECG, for timing' });
+}
+function srcPCG(g) {
+  const p = beatPh(), q = p % 1; heartX(g, 330, 400, { p, valves: true, names: true });
+  if (q > 0.31 && q < 0.4) label(g, 330, 350, 'lub', { 'font-size': 36, 'font-weight': 700, fill: PUR });
+  if (q > 0.6 && q < 0.69) label(g, 420, 290, 'dub', { 'font-size': 36, 'font-weight': 700, fill: PUR });
+  el(g, 'circle', { cx: 330, cy: 640, r: 26, fill: '#d9dde3', stroke: '#5a6472', 'stroke-width': 3 }); el(g, 'circle', { cx: 330, cy: 640, r: 10, fill: '#5a6472' });
+  label(g, 330, 695, 'a microphone (stethoscope) on the chest', { 'font-size': 19, fill: '#555' });
+  sweep(g, (q2, i) => 0.9 * pcgAt(q2, Math.round(q2 * 400)), PUR, 'sound at the chest (phonocardiogram)', { lo: -1, hi: 1.1,
+    marks: [[0.3, 'lub: valves between atria and ventricles shut', -95], [0.62, 'dub: aortic valve shuts', 95]] });
+}
+function srcBCG(g) {
+  const p = beatPh(), q = p % 1, shift = 10 * bcgAt(q);
+  el(g, 'rect', { x: 40, y: 470, width: 640, height: 50, rx: 12, fill: '#d8dee8' }); el(g, 'rect', { x: 120, y: 520, width: 480, height: 14, rx: 4, fill: '#56657a' });
+  label(g, 360, 560, 'sensor strip under the mattress', { 'font-size': 19, fill: '#555' });
+  const k = el(g, 'g', { transform: `translate(${shift},0)` });
+  el(k, 'circle', { cx: 110, cy: 432, r: 36, fill: '#f2cdb9', stroke: '#d9a68f', 'stroke-width': 3 });
+  el(k, 'rect', { x: 150, y: 405, width: 470, height: 62, rx: 30, fill: '#9fb3c8' });
+  heart(k, 230, 428, 34, RED);
+  if (q > 0.36 && q < 0.6) { arrow(g, 260, 380, 160, 380, 1, { col: '#c62f2f', w: 4 }); label(g, 210, 365, 'blood ejected toward the head', { 'font-size': 18, fill: '#8d1f1f' });
+    arrow(g, 480, 380, 580, 380, 1, { col: '#444', w: 4 }); label(g, 530, 365, 'body recoils', { 'font-size': 18, fill: '#333' }); }
+  sweep(g, q2 => 0.9 * bcgAt(q2), '#56657a', 'mattress force (ballistocardiogram)', { lo: -1, hi: 1.1, marks: [[0.42, 'recoil each beat', -50]] });
+}
+function srcRadar(g) {
+  const s = clock(), br = Math.sin(2 * Math.PI * s / (4 * CYC)), q = beatPh() % 1, hb = bump(q, 0.36, 0.6), chest = 18 * br + 4 * hb;
+  el(g, 'rect', { x: 520, y: 330, width: 70, height: 110, rx: 10, fill: '#3a4250' }); label(g, 555, 470, 'radar', { 'font-size': 20, 'font-weight': 700 });
+  for (let i = 0; i < 3; i++) { const r = 60 + ((s * 80 + i * 50) % 150); el(g, 'path', { d: `M${520 - r * 0.2},${385 - r * 0.6} A${r},${r} 0 0 0 ${520 - r * 0.2},${385 + r * 0.6}`, fill: 'none', stroke: '#7a8ea8', 'stroke-width': 3, opacity: 1 - r / 210 }); }
+  el(g, 'path', { d: `M120,240 Q${250 + chest},300 ${250 + chest},400 Q${250 + chest},500 120,560 Z`, fill: '#f2cdb9', stroke: '#d9a68f', 'stroke-width': 3 });
+  heart(g, 175, 400, 46, RED, 0.9);
+  label(g, 200, 610, 'chest, seen from the side', { 'font-size': 19, fill: '#555' });
+  const f = q2 => 0.55 * Math.sin(2 * Math.PI * q2 / 4) + 0.12 * bump(q2 % 1, 0.36, 0.6);
+  sweep(g, f, '#56657a', 'distance to the chest (radar)', { span: 4, lo: -0.8, hi: 0.9, foot: 'four heartbeats and one breath, slowed down', marks: [[1, 'breathing: large', -40], [2.47, 'heartbeat: small ripple', 60]] });
+}
+
+// ------------------------------------------------------------ 3: ECG and PPG from the same patient, drawn left to right in real time
+const A = 10, DUR = 8, X0 = 200, W = 1330;
+const ecg = B.ecg.slice(A * FS, (A + DUR) * FS), ppg = B.ppg.slice(A * FS, (A + DUR) * FS);
+const rpk = findPeaks(ecg, Math.round(0.3 * FS), 0.5 * (Math.max(...ecg) - Math.min(...ecg)));
+const ppk = findPeaks(ppg, Math.round(0.25 * FS), 0.5 * std(ppg));
+function both(g, t) {
+  const upto = t / (DUR / PACE) * DUR, tt = i => i / FS;
+  const e = frame(g, { x: X0, y: 90, w: W, h: 210, x0: 0, x1: DUR, y0: Math.min(...ecg) - 0.02, y1: Math.max(...ecg) + 0.05, yl: 'ECG', ylx: 40 });
+  const p = frame(g, { x: X0, y: 380, w: W, h: 210, x0: 0, x1: DUR, y0: Math.min(...ppg) - 0.03, y1: Math.max(...ppg) + 0.03, xt: [0, 2, 4, 6, 8], xf: v => v + ' s', yl: 'PPG', ylx: 40 });
+  el(g, 'text', { x: X0, y: 76, 'font-size': 23, 'font-weight': 700, fill: DEEP }, 'ECG, lead II: the electrical signal that starts each beat (chest electrodes)');
+  el(g, 'text', { x: X0, y: 366, 'font-size': 23, 'font-weight': 700, fill: RED }, 'PPG: the pulse of blood that follows it (fingertip sensor)');
+  trace(g, tt, ecg, e.sx, e.sy, DEEP, { b: upto, w: 2.5 });
+  trace(g, tt, ppg, p.sx, p.sy, RED, { b: upto, w: 3 });
+  // the beats, marked on each trace as it is drawn
+  rpk.forEach(r => { if (r / FS <= upto) el(g, 'circle', { cx: e.sx(r / FS), cy: e.sy(ecg[r]), r: 7, fill: DEEP, stroke: '#fff', 'stroke-width': 2 }); });
+  ppk.forEach(q => { if (q / FS <= upto) el(g, 'circle', { cx: p.sx(q / FS), cy: p.sy(ppg[q]), r: 7, fill: RED, stroke: '#fff', 'stroke-width': 2 }); });
+  const b = el(g, 'g', { opacity: upto >= DUR ? 1 : 0 });
+  bottom(b, `ECG and PPG show the same ${rpk.length} beats, so either one can give the heart rate.`, 700);
+}
+
+STEPS = [
+  looping({ title: 'What can continuous heart monitoring tell us?', T: 2.8, draw: tells }),
+  { title: 'How can a heartbeat be sensed?', T: 2.8, draw: modalities },
+  looping({ title: 'ECG: the electrical signal that drives each beat', draw: srcECG }),
+  looping({ title: 'PPG: the pulse of blood reaching the skin', draw: srcPPG }),
+  looping({ title: 'Heart sounds: the valves closing', draw: srcPCG }),
+  looping({ title: 'Ballistocardiography: the body recoiling', draw: srcBCG }),
+  looping({ title: 'Radar: the chest moving', draw: srcRadar }),
+  { title: 'How do ECG and PPG compare?', T: DUR / PACE, draw: both },
+];
+withSound(STEPS);
+start();
+
+})();
+</script>
+</body>
+</html>
