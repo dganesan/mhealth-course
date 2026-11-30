@@ -840,16 +840,125 @@ function choose(g, x, y, text, on, col, fn) {
 }
 
 // ------------------------------------------------------------ a question for the class, asked on the step before the one that answers it: a tag,
-// the question (one string per line) and lettered options. Returns the y below the last line.
+// the question (one string per line) and lettered options. With o.live = <question id> (live.js), the QR code sits on the right, and once the
+// answers are shown each option gets a bar of its votes, the right one marked.
 function ask(g, y, lines, opts = [], o = {}) {
-  const x = o.x || 150, k = el(g, 'g', {});
+  const x = o.x || 150, k = el(g, 'g', {}), L = o.live, show = L && LIVE_SHOW[L], c = show && LIVEQ[L].kind === 'choice' ? liveTally(L) : null;
   el(k, 'rect', { x, y: y - 30, width: 160, height: 40, rx: 20, fill: ORG });
   el(k, 'text', { x: x + 80, y: y - 3, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
   let yy = y + 52;
   lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
   yy += 8;
-  opts.forEach((s, i) => { el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: '#333' }, `(${'abcdefg'[i]})  ${s}`); yy += 40; });
+  const top = c ? Math.max(1, ...c) : 1;
+  opts.forEach((s, i) => { const ok = c && LIVEQ[L].right === i;
+    el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: ok ? LIVE_OK : '#333', 'font-weight': ok ? 700 : 400 }, `(${'abcdefg'[i]})  ${s}`);
+    if (c) { el(k, 'rect', { x: 560, y: yy - 24, width: Math.max(3, 420 * c[i] / top), height: 30, rx: 4, fill: ok ? LIVE_OK : LIVE_BLUE, opacity: 0.8 });
+      el(k, 'text', { x: 560 + Math.max(3, 420 * c[i] / top) + 12, y: yy, 'font-size': 24, 'font-weight': 700, fill: '#333', style: MONO }, c[i]); }
+    yy += 40; });
+  if (L) liveTag(g, L, 1110, y - 30);
   return yy;
+}
+
+// ------------------------------------------------------------ live class questions: students scan a QR code and answer on their phones. Answers go to
+// the Google Sheet behind ch4/spot-the-difference.html (tools/spot-the-difference-backend.gs), in round 20, as "ppg-<question>|<date>|<phone id>|<answer>",
+// the format of the ch9 live tests (ch9 reads only its own "pitch|" and "loud|" rows from round 20). The projector keeps each phone's latest answer
+// from today. Opened from a file (not https), answers stay in this browser's localStorage, for testing.
+// A page lists its questions and calls liveSetup(Q) before start(); it returns true on a phone, where the page shows only the question.
+//   choice: one option        { kind: 'choice', ask, opts, right: index }
+//   grid:   options per row   { kind: 'grid', ask, rows, cols, right: [[indices] per row] }   (any number per row)
+//   text:   a short answer    { kind: 'text', ask }
+const LIVE_API = location.protocol === 'https:' ? 'https://script.google.com/macros/s/AKfycbwl9bZajvzRGBFQHL9rMPdHwL7kuF76KvjF3JYfCNU7UIzaei5437aBAuwjlYRwin8SLA/exec' : '';
+const LIVE_ROUND = 20, LIVE_BLUE = '#2a78d6', LIVE_OK = '#1b8a4a';
+const liveToday = () => new Date().toLocaleDateString('en-CA');
+let LIVEQ = {}, LIVE_QR = {};
+const LIVE_RESP = {}, LIVE_SHOW = {};
+const liveApi = {
+  async submit(text) {
+    if (!LIVE_API) { const a = JSON.parse(localStorage.getItem('ppg-live') || '[]'); a.push({ t: Date.now(), text }); localStorage.setItem('ppg-live', JSON.stringify(a)); return { ok: true }; }
+    return (await fetch(`${LIVE_API}?action=submit&round=${LIVE_ROUND}&text=${encodeURIComponent(text)}`)).json();
+  },
+  async list() {
+    if (!LIVE_API) return { answers: JSON.parse(localStorage.getItem('ppg-live') || '[]') };
+    return (await fetch(`${LIVE_API}?action=list&round=${LIVE_ROUND}&t=${Date.now()}`)).json();
+  },
+};
+// today's answers to one question, the latest from each phone
+function liveParse(id, answers) {
+  const by = {};
+  (answers || []).slice().sort((a, b) => a.t - b.t).forEach(a => { const p = String(a.text).split('|');
+    if (p[0] === 'ppg-' + id && p[1] === liveToday() && p[2]) by[p[2]] = p.slice(3).join('|'); });
+  return Object.values(by);
+}
+const liveCount = id => (LIVE_RESP[id] || []).length;
+// votes per option (choice), or per row and option (grid)
+function liveTally(id) {
+  const Q = LIVEQ[id], R = LIVE_RESP[id] || [];
+  if (Q.kind === 'choice') { const c = Q.opts.map(() => 0); R.forEach(v => { const i = +v; if (c[i] != null) c[i]++; }); return c; }
+  const c = Q.rows.map(() => Q.cols.map(() => 0));
+  R.forEach(v => v.split(';').forEach((row, r) => { if (c[r]) row.split('.').filter(Boolean).forEach(i => { if (c[r][+i] != null) c[r][+i]++; }); }));
+  return c;
+}
+function liveQR(id) {
+  if (LIVE_QR[id] || !window.qrcode) return LIVE_QR[id];
+  const q = qrcode(0, 'M'); q.addData(location.origin + location.pathname + '?phone=' + id); q.make();
+  return (LIVE_QR[id] = q.createDataURL(8, 2));
+}
+// the QR code, the number of answers, and the button that shows or hides them
+function liveTag(g, id, x, y, size = 150) {
+  const src = liveQR(id), n = liveCount(id);
+  if (src) el(g, 'image', { href: src, x, y, width: size, height: size });
+  else el(g, 'rect', { x, y, width: size, height: size, fill: '#f3f3f3', stroke: '#ccc' });
+  el(g, 'text', { x: x + size + 18, y: y + 34, 'font-size': 23, 'font-weight': 700, fill: INK }, 'scan to answer');
+  el(g, 'text', { x: x + size + 18, y: y + 70, 'font-size': 23, 'font-weight': 700, fill: LIVE_BLUE, style: MONO }, `${n} answer${n === 1 ? '' : 's'}`);
+  choose(g, x + size + 18, y + 118, LIVE_SHOW[id] ? 'hide the answers' : 'show the answers', !!LIVE_SHOW[id], LIVE_BLUE, () => { LIVE_SHOW[id] = !LIVE_SHOW[id]; draw(); });
+}
+// the class's answers to a text question: the latest 10, in two columns, two lines each
+function liveTexts(g, id, x, y, w) {
+  const R = (LIVE_RESP[id] || []).slice(-10), cw = (w - 40) / 2, per = Math.floor(cw / 12.5);
+  if (!R.length) { el(g, 'text', { x, y: y + 30, 'font-size': 22, fill: '#999', 'font-style': 'italic' }, 'no answers yet'); return; }
+  R.forEach((s, i) => { const cx = x + (i % 2) * (cw + 40), cy = y + Math.floor(i / 2) * 76, words = s.split(' '), lines = [''];
+    words.forEach(wd => { if ((lines[lines.length - 1] + ' ' + wd).trim().length > per) lines.push(wd); else lines[lines.length - 1] = (lines[lines.length - 1] + ' ' + wd).trim(); });
+    lines.slice(0, 2).forEach((l, j) => el(g, 'text', { x: cx, y: cy + j * 30, 'font-size': 24, fill: '#333' }, (j === 1 && lines.length > 2) ? l + ' …' : l)); });
+}
+function liveSetup(Q) {
+  LIVEQ = Q; Object.keys(Q).forEach(id => { LIVE_RESP[id] = []; LIVE_SHOW[id] = false; });
+  const phone = new URLSearchParams(location.search).get('phone');
+  if (phone && Q[phone]) { livePhone(phone); return true; }
+  const qs = document.createElement('script'); qs.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js'; qs.onload = () => draw(); document.head.appendChild(qs);
+  // the projector reads the sheet every 3 s while a live step is showing
+  setInterval(async () => {
+    const S = STEPS[step]; if (!S || !S.live) return;
+    try { const r = await liveApi.list(), a = liveParse(S.live, r.answers);
+      if (JSON.stringify(a) !== JSON.stringify(LIVE_RESP[S.live])) { LIVE_RESP[S.live] = a; draw(); } } catch (e) {}
+  }, 3000);
+  return false;
+}
+// ------------------------------------------------------------ the phone: the question, its options (or a text box), and Send
+function livePhone(id) {
+  const Q = LIVEQ[id]; $('app').style.display = 'none';
+  const me = (() => { try { let v = localStorage.getItem('ppg-phone-id'); if (!v) { v = Math.random().toString(36).slice(2, 8); localStorage.setItem('ppg-phone-id', v); } return v; } catch (e) { return Math.random().toString(36).slice(2, 8); } })();
+  const box = document.createElement('div'), btn = 'display:block;width:100%;text-align:left;font-size:19px;padding:12px 14px;margin:6px 0;border:1.5px solid #9a9a9a;border-radius:8px;background:#fff;color:#222';
+  box.style.cssText = 'max-width:560px;margin:0 auto;padding:16px;font-family:var(--sans)';
+  box.innerHTML = `<h1 style="font-size:22px;margin:4px 0 12px;line-height:1.3">${Q.ask}</h1><div id="opts"></div>
+    <div style="display:flex;align-items:center;gap:12px;margin-top:14px"><button id="send" class="primary" style="font-size:19px;padding:10px 26px">Send</button><span id="msg" style="font-size:16px"></span></div>`;
+  document.body.appendChild(box);
+  const opts = box.querySelector('#opts'), mark = (b, on) => { b.style.background = on ? '#e8f1fd' : '#fff'; b.style.borderColor = on ? LIVE_BLUE : '#9a9a9a'; b.style.boxShadow = on ? `0 0 0 2px ${LIVE_BLUE}` : 'none'; };
+  let pick = null; const sel = Q.kind === 'grid' ? Q.rows.map(() => new Set()) : null;
+  if (Q.kind === 'choice') Q.opts.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = o;
+    b.onclick = () => { pick = i; opts.querySelectorAll('button').forEach(x => mark(x, x === b)); }; opts.appendChild(b); });
+  if (Q.kind === 'grid') Q.rows.forEach(([name, col], r) => { const h = document.createElement('h2'); h.style.cssText = `font-size:19px;margin:16px 0 2px;color:${col}`; h.textContent = name; opts.appendChild(h);
+    Q.cols.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = [].concat(o).join(' ');
+      b.onclick = () => { sel[r].has(i) ? sel[r].delete(i) : sel[r].add(i); mark(b, sel[r].has(i)); }; opts.appendChild(b); }); });
+  if (Q.kind === 'text') opts.innerHTML = '<textarea id="tx" maxlength="100" rows="4" style="width:100%;box-sizing:border-box;font:inherit;font-size:19px;padding:10px;border:1.5px solid #9a9a9a;border-radius:8px"></textarea><div style="color:#777;font-size:14px">up to 100 characters</div>';
+  box.querySelector('#send').onclick = async () => {
+    const m = box.querySelector('#msg');
+    let ans = Q.kind === 'choice' ? (pick == null ? '' : String(pick)) : Q.kind === 'grid' ? (sel.some(s => s.size) ? sel.map(s => [...s].sort().join('.')).join(';') : '')
+      : box.querySelector('#tx').value.replace(/[|\s]+/g, ' ').trim().slice(0, 100);
+    if (!ans) { m.textContent = Q.kind === 'text' ? 'Write an answer first.' : 'Choose an answer first.'; return; }
+    m.textContent = 'Sending…';
+    try { const r = await liveApi.submit(`ppg-${id}|${liveToday()}|${me}|${ans}`); m.textContent = r.ok ? 'Sent. You can change it and send again.' : 'Could not send: ' + (r.error || ''); }
+    catch (e) { m.textContent = 'Could not send. Check your connection.'; }
+  };
 }
 
 // ------------------------------------------------------------ chapter 10, motion artifacts: wrist PPG through a motion event with the paired accelerometer
@@ -946,8 +1055,7 @@ function runSum(g, t) {
 function runAsk(g) {
   const R = getRun(), c = val('cad');
   runRow(g, 110, 210, R.bp, '#444', 'what the sensor records while running', { xt: true });
-  ask(g, 440, [`The heart beats at 150 bpm and the runner takes ${c} steps per minute.`, 'If we count the peaks in this signal, what heart rate do we get?'],
-    ['about 150 bpm', `about ${c} bpm`, `about ${150 + c} bpm`]);
+  ask(g, 440, ['Heart at 150 bpm, runner at 165 steps per minute.', 'What heart rate does counting the peaks give?'], LIVEQ.run.opts, { live: 'run' });
 }
 function runPeaks(g, t) {
   const R = getRun(), n = inWin(R.a.p).length, ok = Math.abs(R.a.bpm - HR) <= 4;
@@ -978,12 +1086,13 @@ STEPS = [
   { title: 'How can the accelerometer flag the motion?', T: 2, draw: (g, t) => event(g, t, true) },
   { title: 'Running: the heartbeat alone', T: 1.4, draw: runHeart },
   { title: 'Running: heartbeat plus arm motion', T: 2, draw: runSum, ctl: ['c-cad'] },
-  { title: 'Running: what heart rate will counting peaks give?', draw: runAsk, ctl: ['c-cad'] },
+  { title: 'Running: what heart rate will counting peaks give?', draw: runAsk, live: 'run', enter() { const s = $('s-cad'); s.value = 165; s.dispatchEvent(new Event('input')); } },
   { title: 'Running: counting peaks', draw: runPeaks, ctl: ['c-cad'] },
   { title: 'Running: removing the step frequency with the accelerometer', T: 2.7, draw: running, ctl: ['c-cad'] },
 ];
-withSound(STEPS);
-start();
+const LIVE_Q = { run: { kind: 'choice', ask: 'The heart beats at 150 bpm and the runner takes 165 steps per minute. If we count the peaks in the wrist PPG, what heart rate do we get?',
+  opts: ['about 150 bpm', 'about 165 bpm', 'about 315 bpm'], right: 1 } };
+if (!liveSetup(LIVE_Q)) { withSound(STEPS); start(); }
 
 })();
 </script>
