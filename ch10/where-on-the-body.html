@@ -866,6 +866,7 @@ function ask(g, y, lines, opts = [], o = {}) {
 // A page lists its questions and calls liveSetup(Q) before start(); it returns true on a phone, where the page shows only the question.
 //   choice: one option        { kind: 'choice', ask, opts, right: index }
 //   grid:   options per row   { kind: 'grid', ask, rows, cols, right: [[indices] per row] }   (any number per row)
+//   rank:   a rank per column, for each row   { kind: 'rank', ask, rows: [[name, hint]], cols, right: [[rank per column] per row] }   (ties allowed)
 //   text:   a short answer    { kind: 'text', ask }
 const LIVE_API = location.protocol === 'https:' ? 'https://script.google.com/macros/s/AKfycbwl9bZajvzRGBFQHL9rMPdHwL7kuF76KvjF3JYfCNU7UIzaei5437aBAuwjlYRwin8SLA/exec' : '';
 const LIVE_ROUND = 20, LIVE_BLUE = '#2a78d6', LIVE_OK = '#1b8a4a';
@@ -894,6 +895,11 @@ const liveCount = id => (LIVE_RESP[id] || []).length;
 function liveTally(id) {
   const Q = LIVEQ[id], R = LIVE_RESP[id] || [];
   if (Q.kind === 'choice') { const c = Q.opts.map(() => 0); R.forEach(v => { const i = +v; if (c[i] != null) c[i]++; }); return c; }
+  if (Q.kind === 'rank') {   // the mean rank per row and column, over the phones that ranked it
+    const sum = Q.rows.map(() => Q.cols.map(() => 0)), n = Q.rows.map(() => Q.cols.map(() => 0));
+    R.forEach(v => v.split(';').forEach((row, r) => { if (sum[r]) row.split('.').forEach((k, j) => { if (k && sum[r][j] != null) { sum[r][j] += +k; n[r][j]++; } }); }));
+    return sum.map((row, r) => row.map((x, j) => n[r][j] ? x / n[r][j] : null));
+  }
   const c = Q.rows.map(() => Q.cols.map(() => 0));
   R.forEach(v => v.split(';').forEach((row, r) => { if (c[r]) row.split('.').filter(Boolean).forEach(i => { if (c[r][+i] != null) c[r][+i]++; }); }));
   return c;
@@ -943,16 +949,23 @@ function livePhone(id) {
     <div style="display:flex;align-items:center;gap:12px;margin-top:14px"><button id="send" class="primary" style="font-size:19px;padding:10px 26px">Send</button><span id="msg" style="font-size:16px"></span></div>`;
   document.body.appendChild(box);
   const opts = box.querySelector('#opts'), mark = (b, on) => { b.style.background = on ? '#e8f1fd' : '#fff'; b.style.borderColor = on ? LIVE_BLUE : '#9a9a9a'; b.style.boxShadow = on ? `0 0 0 2px ${LIVE_BLUE}` : 'none'; };
-  let pick = null; const sel = Q.kind === 'grid' ? Q.rows.map(() => new Set()) : null;
+  let pick = null; const sel = Q.kind === 'grid' ? Q.rows.map(() => new Set()) : null, rank = Q.kind === 'rank' ? Q.rows.map(() => Q.cols.map(() => '')) : null;
   if (Q.kind === 'choice') Q.opts.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = o;
     b.onclick = () => { pick = i; opts.querySelectorAll('button').forEach(x => mark(x, x === b)); }; opts.appendChild(b); });
   if (Q.kind === 'grid') Q.rows.forEach(([name, col], r) => { const h = document.createElement('h2'); h.style.cssText = `font-size:19px;margin:16px 0 2px;color:${col}`; h.textContent = name; opts.appendChild(h);
     Q.cols.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = [].concat(o).join(' ');
       b.onclick = () => { sel[r].has(i) ? sel[r].delete(i) : sel[r].add(i); mark(b, sel[r].has(i)); }; opts.appendChild(b); }); });
+  if (Q.kind === 'rank') Q.rows.forEach(([name, hint], r) => { const h = document.createElement('h2'); h.style.cssText = 'font-size:19px;margin:16px 0 2px'; h.innerHTML = `${name} <span style="font-weight:400;color:#666;font-size:16px">(${hint})</span>`; opts.appendChild(h);
+    Q.cols.forEach((c, j) => { const line = document.createElement('div'); line.style.cssText = 'display:flex;align-items:center;gap:8px;margin:6px 0';
+      line.innerHTML = `<span style="flex:1;font-size:19px">${c}</span>`;
+      Q.cols.forEach((_, k) => { const b = document.createElement('button'); b.textContent = k + 1; b.style.cssText = 'width:52px;padding:10px 0;font-size:19px;border:1.5px solid #9a9a9a;border-radius:8px;background:#fff;color:#222';
+        b.onclick = () => { rank[r][j] = String(k + 1); line.querySelectorAll('button').forEach(x => mark(x, x === b)); }; line.appendChild(b); });
+      opts.appendChild(line); }); });
   if (Q.kind === 'text') opts.innerHTML = '<textarea id="tx" maxlength="100" rows="4" style="width:100%;box-sizing:border-box;font:inherit;font-size:19px;padding:10px;border:1.5px solid #9a9a9a;border-radius:8px"></textarea><div style="color:#777;font-size:14px">up to 100 characters</div>';
   box.querySelector('#send').onclick = async () => {
     const m = box.querySelector('#msg');
     let ans = Q.kind === 'choice' ? (pick == null ? '' : String(pick)) : Q.kind === 'grid' ? (sel.some(s => s.size) ? sel.map(s => [...s].sort().join('.')).join(';') : '')
+      : Q.kind === 'rank' ? (rank.some(row => row.some(Boolean)) ? rank.map(row => row.join('.')).join(';') : '')
       : box.querySelector('#tx').value.replace(/[|\s]+/g, ' ').trim().slice(0, 100);
     if (!ans) { m.textContent = Q.kind === 'text' ? 'Write an answer first.' : 'Choose an answer first.'; return; }
     m.textContent = 'Sending…';
@@ -1019,6 +1032,8 @@ function site(g) {
   const ts = [...Array(n + 1)].map((_, i) => a + (Math.min(s, b) - a) * i / n);
   trace(g, i => ts[i], ts.map(v => amp * (0.5 - BLOOD(v)) * 1.6 + 0.12 * noiseAt(v)), f.sx, f.sy, GREEN_LED, { w: 3 });
   label(g, PX + PW / 2, 540, 'same sensor noise at every site', { 'font-size': 19, fill: '#666' });
+  el(g, 'text', { x: PX, y: 600, 'font-size': 20, fill: '#444' }, 'With motion, earbuds move least with the body,');
+  el(g, 'text', { x: PX, y: 628, 'font-size': 20, fill: '#444' }, 'whereas a watch moves with the arm and a ring with the hand.');
   bottom(g, T.note, 715, { 'font-size': 25 });
 }
 
@@ -1063,24 +1078,41 @@ function sites(g, rows = 3) {
   label(g, 420, 100, 'tissue under the sensor', { 'font-size': 20, fill: '#555' });
 }
 
-// ------------------------------------------------------------ the question before the placements are compared
+// ------------------------------------------------------------ the class question before the placements are compared: rank the sites by pulse strength and
+// by how little motion affects them (live.js; ties allowed). Once shown, each cell gives the class's mean rank, and the expected first places are outlined.
+const CX = [470, 750, 1030];
 function placeAsk(g) {
-  ['wrist', 'finger', 'earlobe'].forEach((key, j) => { const cx = 400 + j * 400;
-    deviceIcon(g, key, cx, 210);
-    label(g, cx, 315, `${DEVICE[key][0]} (${key === 'earlobe' ? 'ear' : key})`, { 'font-size': 24, 'font-weight': 700 });
-    label(g, cx, 343, DEVICE[key][1], { 'font-size': 18, fill: '#777' }); });
-  ask(g, 450, ['The same green sensor is placed at each site.', 'Which site gives the smallest pulse?'], LIVEQ.site.opts, { live: 'site' });
+  el(g, 'rect', { x: 60, y: 60, width: 160, height: 40, rx: 20, fill: ORG });
+  el(g, 'text', { x: 140, y: 87, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
+  el(g, 'text', { x: 245, y: 90, 'font-size': 28, 'font-weight': 700, fill: INK }, 'The same green sensor is placed at each site. Rank the sites.');
+  ['wrist', 'finger', 'earlobe'].forEach((key, j) => {
+    deviceIcon(g, key, CX[j], 230);
+    label(g, CX[j], 330, `${DEVICE[key][0]} (${key === 'earlobe' ? 'ear' : key})`, { 'font-size': 23, 'font-weight': 700 });
+    label(g, CX[j], 356, DEVICE[key][1], { 'font-size': 17, fill: '#777' }); });
+  liveTag(g, 'site', 1150, 170);
+  const Q = LIVEQ.site, show = LIVE_SHOW.site, m = liveTally('site');
+  Q.rows.forEach(([name, hint], r) => {
+    const y = 420 + r * 120;
+    el(g, 'text', { x: 60, y: y + 40, 'font-size': 25, 'font-weight': 700, fill: INK }, name);
+    el(g, 'text', { x: 60, y: y + 70, 'font-size': 19, fill: '#666' }, hint);
+    CX.forEach((cx, j) => { const top = show && Q.right[r][j] === 1;
+      el(g, 'rect', { x: cx - 115, y: y + 8, width: 230, height: 88, rx: 10, fill: top ? '#e3f4e8' : '#f6f7f9', stroke: top ? LIVE_OK : '#d9d9d9', 'stroke-width': top ? 3.5 : 1.5 });
+      if (show) { label(g, cx, y + 58, m[r][j] == null ? '–' : m[r][j].toFixed(1), { 'font-size': 32, 'font-weight': 700, fill: top ? LIVE_OK : '#333', style: MONO });
+        label(g, cx, y + 85, 'mean rank', { 'font-size': 15, fill: '#777' }); } });
+    if (show) el(g, 'text', { x: 1170, y: y + 50, 'font-size': 21, fill: LIVE_OK, 'font-weight': 700 }, Q.say[r]);
+  });
 }
 
 STEPS = [
-  { title: 'Sensor placement: which site gives the smallest pulse?', draw: placeAsk, live: 'site' },
+  { title: 'Sensor placement: rank the sites', draw: placeAsk, live: 'site' },
   looping({ title: 'Sensor placement: wrist', draw: g => sites(g, 1) }),
   looping({ title: 'Sensor placement: wrist and finger', draw: g => sites(g, 2) }),
   looping({ title: 'Sensor placement: wrist, finger and ear', draw: g => sites(g, 3) }),
   looping({ title: 'Sensor placement: what the light meets', draw: site }),
 ];
-const LIVE_Q = { site: { kind: 'choice', ask: 'The same green sensor is placed on the wrist, a finger and the ear. Which site gives the smallest pulse?',
-  opts: ['wrist (watch)', 'finger (ring)', 'ear (earbuds)'], right: 0 } };
+const LIVE_Q = { site: { kind: 'rank', ask: 'The same green sensor is placed on the wrist, a finger and the ear. Rank the sites. Equal ranks are allowed.',
+  rows: [['pulse strength', '1 = strongest'], ['motion', '1 = least affected']], cols: ['wrist (watch)', 'finger (ring)', 'ear (earbuds)'],
+  right: [[3, 1, 1], [2, 2, 1]], say: ['expected: finger ≈ ear, then wrist', 'expected: ear, then finger ≈ wrist'] } };
 if (!liveSetup(LIVE_Q)) { withSound(STEPS); start(); }
 
 })();

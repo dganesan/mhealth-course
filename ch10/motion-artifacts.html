@@ -866,6 +866,7 @@ function ask(g, y, lines, opts = [], o = {}) {
 // A page lists its questions and calls liveSetup(Q) before start(); it returns true on a phone, where the page shows only the question.
 //   choice: one option        { kind: 'choice', ask, opts, right: index }
 //   grid:   options per row   { kind: 'grid', ask, rows, cols, right: [[indices] per row] }   (any number per row)
+//   rank:   a rank per column, for each row   { kind: 'rank', ask, rows: [[name, hint]], cols, right: [[rank per column] per row] }   (ties allowed)
 //   text:   a short answer    { kind: 'text', ask }
 const LIVE_API = location.protocol === 'https:' ? 'https://script.google.com/macros/s/AKfycbwl9bZajvzRGBFQHL9rMPdHwL7kuF76KvjF3JYfCNU7UIzaei5437aBAuwjlYRwin8SLA/exec' : '';
 const LIVE_ROUND = 20, LIVE_BLUE = '#2a78d6', LIVE_OK = '#1b8a4a';
@@ -894,6 +895,11 @@ const liveCount = id => (LIVE_RESP[id] || []).length;
 function liveTally(id) {
   const Q = LIVEQ[id], R = LIVE_RESP[id] || [];
   if (Q.kind === 'choice') { const c = Q.opts.map(() => 0); R.forEach(v => { const i = +v; if (c[i] != null) c[i]++; }); return c; }
+  if (Q.kind === 'rank') {   // the mean rank per row and column, over the phones that ranked it
+    const sum = Q.rows.map(() => Q.cols.map(() => 0)), n = Q.rows.map(() => Q.cols.map(() => 0));
+    R.forEach(v => v.split(';').forEach((row, r) => { if (sum[r]) row.split('.').forEach((k, j) => { if (k && sum[r][j] != null) { sum[r][j] += +k; n[r][j]++; } }); }));
+    return sum.map((row, r) => row.map((x, j) => n[r][j] ? x / n[r][j] : null));
+  }
   const c = Q.rows.map(() => Q.cols.map(() => 0));
   R.forEach(v => v.split(';').forEach((row, r) => { if (c[r]) row.split('.').filter(Boolean).forEach(i => { if (c[r][+i] != null) c[r][+i]++; }); }));
   return c;
@@ -943,16 +949,23 @@ function livePhone(id) {
     <div style="display:flex;align-items:center;gap:12px;margin-top:14px"><button id="send" class="primary" style="font-size:19px;padding:10px 26px">Send</button><span id="msg" style="font-size:16px"></span></div>`;
   document.body.appendChild(box);
   const opts = box.querySelector('#opts'), mark = (b, on) => { b.style.background = on ? '#e8f1fd' : '#fff'; b.style.borderColor = on ? LIVE_BLUE : '#9a9a9a'; b.style.boxShadow = on ? `0 0 0 2px ${LIVE_BLUE}` : 'none'; };
-  let pick = null; const sel = Q.kind === 'grid' ? Q.rows.map(() => new Set()) : null;
+  let pick = null; const sel = Q.kind === 'grid' ? Q.rows.map(() => new Set()) : null, rank = Q.kind === 'rank' ? Q.rows.map(() => Q.cols.map(() => '')) : null;
   if (Q.kind === 'choice') Q.opts.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = o;
     b.onclick = () => { pick = i; opts.querySelectorAll('button').forEach(x => mark(x, x === b)); }; opts.appendChild(b); });
   if (Q.kind === 'grid') Q.rows.forEach(([name, col], r) => { const h = document.createElement('h2'); h.style.cssText = `font-size:19px;margin:16px 0 2px;color:${col}`; h.textContent = name; opts.appendChild(h);
     Q.cols.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = [].concat(o).join(' ');
       b.onclick = () => { sel[r].has(i) ? sel[r].delete(i) : sel[r].add(i); mark(b, sel[r].has(i)); }; opts.appendChild(b); }); });
+  if (Q.kind === 'rank') Q.rows.forEach(([name, hint], r) => { const h = document.createElement('h2'); h.style.cssText = 'font-size:19px;margin:16px 0 2px'; h.innerHTML = `${name} <span style="font-weight:400;color:#666;font-size:16px">(${hint})</span>`; opts.appendChild(h);
+    Q.cols.forEach((c, j) => { const line = document.createElement('div'); line.style.cssText = 'display:flex;align-items:center;gap:8px;margin:6px 0';
+      line.innerHTML = `<span style="flex:1;font-size:19px">${c}</span>`;
+      Q.cols.forEach((_, k) => { const b = document.createElement('button'); b.textContent = k + 1; b.style.cssText = 'width:52px;padding:10px 0;font-size:19px;border:1.5px solid #9a9a9a;border-radius:8px;background:#fff;color:#222';
+        b.onclick = () => { rank[r][j] = String(k + 1); line.querySelectorAll('button').forEach(x => mark(x, x === b)); }; line.appendChild(b); });
+      opts.appendChild(line); }); });
   if (Q.kind === 'text') opts.innerHTML = '<textarea id="tx" maxlength="100" rows="4" style="width:100%;box-sizing:border-box;font:inherit;font-size:19px;padding:10px;border:1.5px solid #9a9a9a;border-radius:8px"></textarea><div style="color:#777;font-size:14px">up to 100 characters</div>';
   box.querySelector('#send').onclick = async () => {
     const m = box.querySelector('#msg');
     let ans = Q.kind === 'choice' ? (pick == null ? '' : String(pick)) : Q.kind === 'grid' ? (sel.some(s => s.size) ? sel.map(s => [...s].sort().join('.')).join(';') : '')
+      : Q.kind === 'rank' ? (rank.some(row => row.some(Boolean)) ? rank.map(row => row.join('.')).join(';') : '')
       : box.querySelector('#tx').value.replace(/[|\s]+/g, ' ').trim().slice(0, 100);
     if (!ans) { m.textContent = Q.kind === 'text' ? 'Write an answer first.' : 'Choose an answer first.'; return; }
     m.textContent = 'Sending…';
