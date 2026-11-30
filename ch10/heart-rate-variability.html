@@ -724,6 +724,256 @@ function dial(id, v0, fmt) {
 }
 const val = id => +$('s-' + id).value;
 
+// ------------------------------------------------------------ light drawn as clean paths instead of photons. A reflection path (LED and photodiode
+// side by side on the skin at y0) is a shaded banana from x1 down to `depth` and back up to x2; dashes along its middle drift from the LED to the
+// photodiode at a steady pace (s is the clock).
+function banana(g, x1, x2, y0, depth, col, s, o = {}) {
+  const mx = (x1 + x2) / 2, w = o.w || 34, k = el(g, 'g', { opacity: o.opacity == null ? 1 : o.opacity });
+  const curve = (d, a = 0) => `M${x1 - a},${y0} C${x1 - a},${y0 + d * 1.3} ${x2 + a},${y0 + d * 1.3} ${x2 + a},${y0}`;
+  el(k, 'path', { d: curve(depth + w / 2, w / 2), fill: 'none', stroke: col, 'stroke-width': w, opacity: 0.18, 'stroke-linecap': 'round' });
+  el(k, 'path', { d: curve(depth), fill: 'none', stroke: col, 'stroke-width': 4, 'stroke-dasharray': '16 14', 'stroke-dashoffset': -(s * 40) % 30, opacity: 0.9 });
+  return k;
+}
+// a transmission beam from (x, y1) down to (x, y2), widening from w1 to w2; `fade(y)` (0 to 1) is how much light is left at depth y
+function beam(g, x, y1, y2, w1, w2, col, s, fade = () => 1) {
+  const n = 24;
+  for (let i = 0; i < n; i++) { const a = y1 + (y2 - y1) * i / n, b = y1 + (y2 - y1) * (i + 1) / n, wa = w1 + (w2 - w1) * i / n, wb = w1 + (w2 - w1) * (i + 1) / n;
+    el(g, 'path', { d: `M${x - wa / 2},${a} L${x + wa / 2},${a} L${x + wb / 2},${b + 0.5} L${x - wb / 2},${b + 0.5} Z`, fill: col, opacity: 0.32 * fade((a + b) / 2) }); }
+  [-0.25, 0, 0.25].forEach(f => el(g, 'line', { x1: x + f * w1, y1, x2: x + f * w2, y2, stroke: col, 'stroke-width': 3, 'stroke-dasharray': '14 14', 'stroke-dashoffset': -(s * 40) % 28, opacity: 0.8 }));
+}
+
+// ------------------------------------------------------------ light as a few fixed rays. Light travels in straight lines between scattering events, so
+// each ray is a list of points joined by straight segments, with a small grey dot at each scattering point. A ray ends in one of four ways: 'back'
+// (reaches the photodiode), 'away' (leaves the tissue elsewhere), 'absorbed', or 'blocked' (stopped by the sensor's divider). A ray that crosses
+// arterial blood (o.hit(x, y) true, or at its explicit `gate` point) is absorbed there whenever the artery is full (o.blood(arrival) > 0.45), so
+// each heartbeat visibly removes some of the light. One dot of light travels along each ray in a steady cycle of o.period seconds.
+function sampled(pts) {
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k < 20; k++) { const u = k / 20;
+    out.push({ x: pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u, y: pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u, i }); }
+  out.push({ x: pts[pts.length - 1][0], y: pts[pts.length - 1][1], i: pts.length - 1 });
+  let L = 0; out.forEach((p, j) => { if (j) L += Math.hypot(p.x - out[j - 1].x, p.y - out[j - 1].y); p.L = L; });
+  return out;
+}
+const RAYCACHE = new Map();
+function arrowHead(g, x, y, a, col, size = 13, opacity = 1) {
+  el(g, 'path', { d: `M${x},${y} L${x - Math.cos(a - 0.45) * size},${y - Math.sin(a - 0.45) * size} L${x - Math.cos(a + 0.45) * size},${y - Math.sin(a + 0.45) * size} Z`, fill: col, opacity });
+}
+const polyline = pts => 'M' + pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('L');   // points as {x, y}
+function rays(g, R, s, col, o = {}) {
+  const P = o.period || 3, v = o.speed || 190, bl = o.blood || (() => 0);
+  R.forEach((r, i) => {
+    const key = JSON.stringify(r.pts); if (!RAYCACHE.has(key)) RAYCACHE.set(key, sampled(r.pts));
+    const S = RAYCACHE.get(key), total = S[S.length - 1].L;
+    let gate = r.gate != null ? S.find(p => p.i === r.gate) : null;
+    if (!gate && o.hit) gate = S.find(p => o.hit(p.x, p.y));
+    const t0 = (((s - (r.delay != null ? r.delay : i * P / R.length)) % P) + P) % P, launch = s - t0;
+    const stopped = !!gate && bl(launch + gate.L / v) > 0.45, endL = stopped ? gate.L : total, fate = stopped ? 'absorbed' : r.end;
+    const route = S.filter(p => p.L <= endL), e = route[route.length - 1], pe = route[Math.max(0, route.length - 4)];
+    // the route: solid up to where it ends; the rest of a ray absorbed early, faint
+    if (stopped) el(g, 'path', { d: polyline(r.pts.map(([x, y]) => ({ x, y }))), fill: 'none', stroke: col, 'stroke-width': 2, opacity: 0.15 });
+    el(g, 'path', { d: polyline(route), fill: 'none', stroke: fate === 'away' ? '#9a9a9a' : col, 'stroke-width': 2.5, opacity: fate === 'away' ? 0.55 : 0.6 });
+    r.pts.slice(1, -1).forEach(([x, y], j) => { if (S.find(p => p.i === j + 1).L < endL - 1) el(g, 'circle', { cx: x, cy: y, r: 4.5, fill: '#7a7a7a' }); });
+    if (fate === 'absorbed') el(g, 'circle', { cx: e.x, cy: e.y, r: 7, fill: '#333', opacity: 0.7 });
+    else if (fate === 'blocked') el(g, 'rect', { x: e.x - 5, y: e.y - 5, width: 10, height: 10, fill: '#333' });
+    else arrowHead(g, e.x, e.y, Math.atan2(e.y - pe.y, e.x - pe.x), fate === 'away' ? '#9a9a9a' : col, 14);
+    // the moving dot, with a short tail; a ring where it is absorbed
+    const d = t0 * v;
+    if (d <= endL) { const j = S.findIndex(p => p.L >= d), p = S[Math.max(0, j)], tail = S.filter(q => q.L <= d && q.L >= d - 40);
+      if (tail.length > 1) el(g, 'path', { d: polyline(tail), fill: 'none', stroke: col, 'stroke-width': 6, opacity: 0.45, 'stroke-linecap': 'round' });
+      el(g, 'circle', { cx: p.x, cy: p.y, r: 7.5, fill: col, stroke: '#fff', 'stroke-width': 2 }); }
+    else if (d < endL + 60 && fate === 'absorbed') el(g, 'circle', { cx: e.x, cy: e.y, r: 8 + (d - endL) / 4, fill: 'none', stroke: '#333', 'stroke-width': 2, opacity: 1 - (d - endL) / 60 });
+  });
+}
+// a one-line key for the ray drawings, centred on x
+function rayKey(g, x, y, col, blocked = false) {
+  const items = [['dot', 'scattering'], ['back', 'reaches the photodiode'], ['abs', 'absorbed'], ['away', 'leaves elsewhere']].concat(blocked ? [['blk', 'blocked']] : []);
+  const W = items.map(([, t]) => 50 + t.length * 10.5), tot = W.reduce((a, b) => a + b, 0); let xx = x - tot / 2;
+  items.forEach(([k, t], i) => {
+    if (k === 'dot') el(g, 'circle', { cx: xx + 14, cy: y - 6, r: 5, fill: '#7a7a7a' });
+    if (k === 'back' || k === 'away') { el(g, 'line', { x1: xx, x2: xx + 26, y1: y - 6, y2: y - 6, stroke: k === 'away' ? '#9a9a9a' : col, 'stroke-width': 3 }); arrowHead(g, xx + 32, y - 6, 0, k === 'away' ? '#9a9a9a' : col, 12); }
+    if (k === 'abs') el(g, 'circle', { cx: xx + 14, cy: y - 6, r: 7, fill: '#333', opacity: 0.7 });
+    if (k === 'blk') el(g, 'rect', { x: xx + 9, y: y - 11, width: 10, height: 10, fill: '#333' });
+    el(g, 'text', { x: xx + 40, y, 'font-size': 18, fill: '#333' }, t); xx += W[i];
+  });
+}
+// a legend for the three endings
+function rayLegend(g, x, y, col) {
+  const k = el(g, 'g', {}), w = 380;
+  el(k, 'rect', { x: x - w, y, width: w, height: 118, rx: 8, fill: '#fff', 'fill-opacity': 0.92, stroke: '#d9d9d9', 'stroke-width': 1.5 });
+  [['back', 'scattered back to the photodiode'], ['absorbed', 'absorbed (blood absorbs most)'], ['away', 'scattered away']].forEach(([f, s], i) => {
+    const yy = y + 28 + i * 33;
+    el(k, 'line', { x1: x - w + 14, x2: x - w + 44, y1: yy, y2: yy, stroke: f === 'away' ? '#999' : col, 'stroke-width': 3 });
+    if (f === 'absorbed') el(k, 'circle', { cx: x - w + 48, cy: yy, r: 6, fill: '#333', opacity: 0.6 }); else arrowHead(k, x - w + 52, yy, 0, f === 'away' ? '#999' : col, 12);
+    el(k, 'text', { x: x - w + 66, y: yy + 7, 'font-size': 20, fill: INK }, s); });
+}
+
+// rays for a watch-style sensor, with the LED at (0, 0) on the skin and the photodiode at x = 280: shallow (green, mostly within the skin and the
+// capillaries) and deep (red and infrared, down past the arterioles). `gate` marks a crossing of the capillaries. placeRays moves them under a
+// sensor with its LED at x = led and its photodiode at x = pd on skin at y = top.
+const RAYSET = {
+  shallow: [
+  { pts: [[0, 0], [22, 46], [72, 73], [132, 68], [200, 76], [250, 46], [278, 0]], end: 'back' },
+  { pts: [[-2, 0], [35, 58], [110, 88], [190, 70], [258, 30], [276, 0]], end: 'back', gate: 2 },
+  { pts: [[2, 0], [40, 28], [95, 46], [160, 90], [230, 68], [280, 0]], end: 'back', gate: 3 },
+  { pts: [[-1, 0], [-28, 36], [-58, 58]], end: 'absorbed' },
+  { pts: [[-4, 0], [20, 58], [70, 96]], end: 'absorbed' },
+  { pts: [[0, 0], [-55, 30], [-115, 40], [-156, 0]], end: 'away' }],
+  deep: [
+  { pts: [[2, 0], [10, 60], [60, 120], [140, 130], [220, 114], [265, 58], [282, 0]], end: 'back' },
+  { pts: [[1, 0], [30, 78], [80, 138], [130, 168], [200, 148], [255, 78], [280, 0]], end: 'back' },
+  { pts: [[4, 0], [45, 108], [110, 208], [200, 200], [260, 108], [282, 0]], end: 'back' },
+  { pts: [[-2, 0], [35, 58], [110, 88], [190, 70], [258, 30], [276, 0]], end: 'back', gate: 2 },
+  { pts: [[3, 0], [40, 88], [20, 178], [-40, 248], [-90, 328]], end: 'away' },
+  { pts: [[0, 0], [-55, 30], [-115, 40], [-156, 0]], end: 'away' }]
+};
+const placeRays = (set, led, top, pd) => set.map(r => Object.assign({}, r, { pts: r.pts.map(([x, y]) => [led + x * (pd - led) / 280, top + y]) }));
+
+// ------------------------------------------------------------ a toggle button for steps that redraw every frame: it acts on pointerdown, because a
+// 'click' needs the same element under both pointerdown and pointerup, and the redraw replaces it in between
+function choose(g, x, y, text, on, col, fn) {
+  const w = 30 + text.length * 13, k = el(g, 'g', { style: 'cursor:pointer' });
+  el(k, 'rect', { x, y: y - 26, width: w, height: 44, rx: 8, fill: on ? col : '#fff', stroke: col, 'stroke-width': 2.5 });
+  el(k, 'text', { x: x + w / 2, y: y + 4, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: on ? '#fff' : col }, text);
+  k.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); fn(); });
+  return w + 12;
+}
+
+// ------------------------------------------------------------ a question for the class, asked on the step before the one that answers it: a tag,
+// the question (one string per line) and lettered options. With o.live = <question id> (live.js), the QR code sits on the right, and once the
+// answers are shown each option gets a bar of its votes, the right one marked.
+function ask(g, y, lines, opts = [], o = {}) {
+  const x = o.x || 150, k = el(g, 'g', {}), L = o.live, show = L && LIVE_SHOW[L], c = show && LIVEQ[L].kind === 'choice' ? liveTally(L) : null;
+  el(k, 'rect', { x, y: y - 30, width: 160, height: 40, rx: 20, fill: ORG });
+  el(k, 'text', { x: x + 80, y: y - 3, 'text-anchor': 'middle', 'font-size': 21, 'font-weight': 700, fill: '#fff' }, 'your guess?');
+  let yy = y + 52;
+  lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
+  yy += 8;
+  const top = c ? Math.max(1, ...c) : 1, BX = Math.max(560, x + 60 + Math.max(0, ...opts.map(t => t.length)) * 14), BW = Math.min(420, 1060 - BX);   // bars start past the longest option
+  opts.forEach((s, i) => { const ok = c && LIVEQ[L].right === i;
+    el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: ok ? LIVE_OK : '#333', 'font-weight': ok ? 700 : 400 }, `(${'abcdefg'[i]})  ${s}`);
+    if (c) { el(k, 'rect', { x: BX, y: yy - 24, width: Math.max(3, BW * c[i] / top), height: 30, rx: 4, fill: ok ? LIVE_OK : LIVE_BLUE, opacity: 0.8 });
+      el(k, 'text', { x: BX + Math.max(3, BW * c[i] / top) + 12, y: yy, 'font-size': 24, 'font-weight': 700, fill: '#333', style: MONO }, c[i]); }
+    yy += 40; });
+  if (L) liveTag(g, L, 1110, y - 30);
+  return yy;
+}
+
+// ------------------------------------------------------------ live class questions: students scan a QR code and answer on their phones. Answers go to
+// the Google Sheet behind ch4/spot-the-difference.html (tools/spot-the-difference-backend.gs), in round 20, as "ppg-<question>|<date>|<phone id>|<answer>",
+// the format of the ch9 live tests (ch9 reads only its own "pitch|" and "loud|" rows from round 20). The projector keeps each phone's latest answer
+// from today. Opened from a file (not https), answers stay in this browser's localStorage, for testing.
+// A page lists its questions and calls liveSetup(Q) before start(); it returns true on a phone, where the page shows only the question.
+//   choice: one option        { kind: 'choice', ask, opts, right: index }
+//   grid:   options per row   { kind: 'grid', ask, rows, cols, right: [[indices] per row] }   (any number per row)
+//   rank:   a rank per column, for each row   { kind: 'rank', ask, rows: [[name, hint]], cols, right: [[rank per column] per row] }   (ties allowed)
+//   text:   a short answer    { kind: 'text', ask }
+const LIVE_API = location.protocol === 'https:' ? 'https://script.google.com/macros/s/AKfycbwl9bZajvzRGBFQHL9rMPdHwL7kuF76KvjF3JYfCNU7UIzaei5437aBAuwjlYRwin8SLA/exec' : '';
+const LIVE_ROUND = 20, LIVE_BLUE = '#2a78d6', LIVE_OK = '#1b8a4a';
+const liveToday = () => new Date().toLocaleDateString('en-CA');
+let LIVEQ = {}, LIVE_QR = {};
+const LIVE_RESP = {}, LIVE_SHOW = {};
+const liveApi = {
+  async submit(text) {
+    if (!LIVE_API) { const a = JSON.parse(localStorage.getItem('ppg-live') || '[]'); a.push({ t: Date.now(), text }); localStorage.setItem('ppg-live', JSON.stringify(a)); return { ok: true }; }
+    return (await fetch(`${LIVE_API}?action=submit&round=${LIVE_ROUND}&text=${encodeURIComponent(text)}`)).json();
+  },
+  async list() {
+    if (!LIVE_API) return { answers: JSON.parse(localStorage.getItem('ppg-live') || '[]') };
+    return (await fetch(`${LIVE_API}?action=list&round=${LIVE_ROUND}&t=${Date.now()}`)).json();
+  },
+};
+// today's answers to one question, the latest from each phone
+function liveParse(id, answers) {
+  const by = {};
+  (answers || []).slice().sort((a, b) => a.t - b.t).forEach(a => { const p = String(a.text).split('|');
+    if (p[0] === 'ppg-' + id && p[1] === liveToday() && p[2]) by[p[2]] = p.slice(3).join('|'); });
+  return Object.values(by);
+}
+const liveCount = id => (LIVE_RESP[id] || []).length;
+// votes per option (choice), or per row and option (grid)
+function liveTally(id) {
+  const Q = LIVEQ[id], R = LIVE_RESP[id] || [];
+  if (Q.kind === 'choice') { const c = Q.opts.map(() => 0); R.forEach(v => { const i = +v; if (c[i] != null) c[i]++; }); return c; }
+  if (Q.kind === 'rank') {   // the mean rank per row and column, over the phones that ranked it
+    const sum = Q.rows.map(() => Q.cols.map(() => 0)), n = Q.rows.map(() => Q.cols.map(() => 0));
+    R.forEach(v => v.split(';').forEach((row, r) => { if (sum[r]) row.split('.').forEach((k, j) => { if (k && sum[r][j] != null) { sum[r][j] += +k; n[r][j]++; } }); }));
+    return sum.map((row, r) => row.map((x, j) => n[r][j] ? x / n[r][j] : null));
+  }
+  const c = Q.rows.map(() => Q.cols.map(() => 0));
+  R.forEach(v => v.split(';').forEach((row, r) => { if (c[r]) row.split('.').filter(Boolean).forEach(i => { if (c[r][+i] != null) c[r][+i]++; }); }));
+  return c;
+}
+function liveQR(id) {
+  if (LIVE_QR[id] || !window.qrcode) return LIVE_QR[id];
+  const q = qrcode(0, 'M'); q.addData(location.origin + location.pathname + '?phone=' + id); q.make();
+  return (LIVE_QR[id] = q.createDataURL(8, 2));
+}
+// the QR code, the number of answers, and the button that shows or hides them
+function liveTag(g, id, x, y, size = 150) {
+  const src = liveQR(id), n = liveCount(id);
+  if (src) el(g, 'image', { href: src, x, y, width: size, height: size });
+  else el(g, 'rect', { x, y, width: size, height: size, fill: '#f3f3f3', stroke: '#ccc' });
+  el(g, 'text', { x: x + size + 18, y: y + 34, 'font-size': 23, 'font-weight': 700, fill: INK }, 'scan to answer');
+  el(g, 'text', { x: x + size + 18, y: y + 70, 'font-size': 23, 'font-weight': 700, fill: LIVE_BLUE, style: MONO }, `${n} answer${n === 1 ? '' : 's'}`);
+  choose(g, x + size + 18, y + 118, LIVE_SHOW[id] ? 'hide the answers' : 'show the answers', !!LIVE_SHOW[id], LIVE_BLUE, () => { LIVE_SHOW[id] = !LIVE_SHOW[id]; draw(); });
+}
+// the class's answers to a text question: the latest 10, in two columns, two lines each
+function liveTexts(g, id, x, y, w) {
+  const R = (LIVE_RESP[id] || []).slice(-10), cw = (w - 40) / 2, per = Math.floor(cw / 12.5);
+  if (!R.length) { el(g, 'text', { x, y: y + 30, 'font-size': 22, fill: '#999', 'font-style': 'italic' }, 'no answers yet'); return; }
+  R.forEach((s, i) => { const cx = x + (i % 2) * (cw + 40), cy = y + Math.floor(i / 2) * 76, words = s.split(' '), lines = [''];
+    words.forEach(wd => { if ((lines[lines.length - 1] + ' ' + wd).trim().length > per) lines.push(wd); else lines[lines.length - 1] = (lines[lines.length - 1] + ' ' + wd).trim(); });
+    lines.slice(0, 2).forEach((l, j) => el(g, 'text', { x: cx, y: cy + j * 30, 'font-size': 24, fill: '#333' }, (j === 1 && lines.length > 2) ? l + ' …' : l)); });
+}
+function liveSetup(Q) {
+  LIVEQ = Q; Object.keys(Q).forEach(id => { LIVE_RESP[id] = []; LIVE_SHOW[id] = false; });
+  const phone = new URLSearchParams(location.search).get('phone');
+  if (phone && Q[phone]) { livePhone(phone); return true; }
+  const qs = document.createElement('script'); qs.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js'; qs.onload = () => draw(); document.head.appendChild(qs);
+  // the projector reads the sheet every 3 s while a live step is showing
+  setInterval(async () => {
+    const S = STEPS[step]; if (!S || !S.live) return;
+    try { const r = await liveApi.list(), a = liveParse(S.live, r.answers);
+      if (JSON.stringify(a) !== JSON.stringify(LIVE_RESP[S.live])) { LIVE_RESP[S.live] = a; draw(); } } catch (e) {}
+  }, 3000);
+  return false;
+}
+// ------------------------------------------------------------ the phone: the question, its options (or a text box), and Send
+function livePhone(id) {
+  const Q = LIVEQ[id]; $('app').style.display = 'none';
+  const me = (() => { try { let v = localStorage.getItem('ppg-phone-id'); if (!v) { v = Math.random().toString(36).slice(2, 8); localStorage.setItem('ppg-phone-id', v); } return v; } catch (e) { return Math.random().toString(36).slice(2, 8); } })();
+  const box = document.createElement('div'), btn = 'display:block;width:100%;text-align:left;font-size:19px;padding:12px 14px;margin:6px 0;border:1.5px solid #9a9a9a;border-radius:8px;background:#fff;color:#222';
+  box.style.cssText = 'max-width:560px;margin:0 auto;padding:16px;font-family:var(--sans)';
+  box.innerHTML = `<h1 style="font-size:22px;margin:4px 0 12px;line-height:1.3">${Q.ask}</h1><div id="opts"></div>
+    <div style="display:flex;align-items:center;gap:12px;margin-top:14px"><button id="send" class="primary" style="font-size:19px;padding:10px 26px">Send</button><span id="msg" style="font-size:16px"></span></div>`;
+  document.body.appendChild(box);
+  const opts = box.querySelector('#opts'), mark = (b, on) => { b.style.background = on ? '#e8f1fd' : '#fff'; b.style.borderColor = on ? LIVE_BLUE : '#9a9a9a'; b.style.boxShadow = on ? `0 0 0 2px ${LIVE_BLUE}` : 'none'; };
+  let pick = null; const sel = Q.kind === 'grid' ? Q.rows.map(() => new Set()) : null, rank = Q.kind === 'rank' ? Q.rows.map(() => Q.cols.map(() => '')) : null;
+  if (Q.kind === 'choice') Q.opts.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = o;
+    b.onclick = () => { pick = i; opts.querySelectorAll('button').forEach(x => mark(x, x === b)); }; opts.appendChild(b); });
+  if (Q.kind === 'grid') Q.rows.forEach(([name, col], r) => { const h = document.createElement('h2'); h.style.cssText = `font-size:19px;margin:16px 0 2px;color:${col}`; h.textContent = name; opts.appendChild(h);
+    Q.cols.forEach((o, i) => { const b = document.createElement('button'); b.style.cssText = btn; b.textContent = [].concat(o).join(' ');
+      b.onclick = () => { sel[r].has(i) ? sel[r].delete(i) : sel[r].add(i); mark(b, sel[r].has(i)); }; opts.appendChild(b); }); });
+  if (Q.kind === 'rank') Q.rows.forEach(([name, hint], r) => { const h = document.createElement('h2'); h.style.cssText = 'font-size:19px;margin:16px 0 2px'; h.innerHTML = `${name} <span style="font-weight:400;color:#666;font-size:16px">(${hint})</span>`; opts.appendChild(h);
+    Q.cols.forEach((c, j) => { const line = document.createElement('div'); line.style.cssText = 'display:flex;align-items:center;gap:8px;margin:6px 0';
+      line.innerHTML = `<span style="flex:1;font-size:19px">${c}</span>`;
+      Q.cols.forEach((_, k) => { const b = document.createElement('button'); b.textContent = k + 1; b.style.cssText = 'width:52px;padding:10px 0;font-size:19px;border:1.5px solid #9a9a9a;border-radius:8px;background:#fff;color:#222';
+        b.onclick = () => { rank[r][j] = String(k + 1); line.querySelectorAll('button').forEach(x => mark(x, x === b)); }; line.appendChild(b); });
+      opts.appendChild(line); }); });
+  if (Q.kind === 'text') opts.innerHTML = '<textarea id="tx" maxlength="100" rows="4" style="width:100%;box-sizing:border-box;font:inherit;font-size:19px;padding:10px;border:1.5px solid #9a9a9a;border-radius:8px"></textarea><div style="color:#777;font-size:14px">up to 100 characters</div>';
+  box.querySelector('#send').onclick = async () => {
+    const m = box.querySelector('#msg');
+    let ans = Q.kind === 'choice' ? (pick == null ? '' : String(pick)) : Q.kind === 'grid' ? (sel.some(s => s.size) ? sel.map(s => [...s].sort().join('.')).join(';') : '')
+      : Q.kind === 'rank' ? (rank.some(row => row.some(Boolean)) ? rank.map(row => row.join('.')).join(';') : '')
+      : box.querySelector('#tx').value.replace(/[|\s]+/g, ' ').trim().slice(0, 100);
+    if (!ans) { m.textContent = Q.kind === 'text' ? 'Write an answer first.' : 'Choose an answer first.'; return; }
+    m.textContent = 'Sending…';
+    try { const r = await liveApi.submit(`ppg-${id}|${liveToday()}|${me}|${ans}`); m.textContent = r.ok ? 'Sent. You can change it and send again.' : 'Could not send: ' + (r.error || ''); }
+    catch (e) { m.textContent = 'Could not send. Check your connection.'; }
+  };
+}
+
 // ------------------------------------------------------------ chapter 10, heart-rate variability: the chapter's two beat trains with the same mean heart
 // rate (listen to them as clicks), RMSSD worked out on them (with SDNN and pNN50), respiratory sinus arrhythmia (a synthetic heart sped up on each
 // inhale, breathing rate on the dial), and the spectrum of the inter-beat intervals with its VLF, LF and HF bands (the chapter's model: a 0.1 Hz
@@ -751,6 +1001,22 @@ function trains(g) {
   });
   label(g, 890, 628, 'interval between beats (ms)', { 'font-size': 20, fill: '#666' });
   bottom(g, 'Both average 60 beats per minute, so heart rate alone cannot tell them apart.', 705);
+}
+
+// ------------------------------------------------------------ the class question after RMSSD (live.js): is a low or a high HRV better? The two beat trains
+// again, small, then the question; once the answers are shown, a line on what HRV at rest usually means.
+function hrvAsk(g) {
+  const X0 = 360, W = 1140, sx = s => X0 + (s - 0.3) / 8.1 * W;
+  ROWS.forEach(([name, ibi, col], r) => { const y = 100 + r * 110, bt = beatTimes(ibi);
+    el(g, 'text', { x: 40, y: y + 10, 'font-size': 25, 'font-weight': 700, fill: col }, `${name} rhythm`);
+    el(g, 'text', { x: 40, y: y + 42, 'font-size': 21, fill: '#444' }, r ? 'high HRV' : 'low HRV');
+    el(g, 'line', { x1: X0 - 20, x2: X0 + W + 20, y1: y + 40, y2: y + 40, stroke: '#d0d0d0', 'stroke-width': 2 });
+    bt.forEach(t => el(g, 'line', { x1: sx(t), x2: sx(t), y1: y - 20, y2: y + 40, stroke: col, 'stroke-width': 4 })); });
+  ask(g, 370, ['Both hearts average 60 beats per minute.', 'Which is the better sign, at rest?'], LIVEQ.hrv.opts, { live: 'hrv' });
+  if (LIVE_SHOW.hrv) {
+    bottom(g, 'At rest, a higher HRV usually goes with fitness and recovery, and HRV falls with stress, illness and poor sleep.', 680, { 'font-size': 22, fill: LIVE_OK });
+    bottom(g, 'Irregular beats from an arrhythmia are a different matter, and HRV is best compared with the person’s own baseline.', 712, { 'font-size': 20, 'font-weight': 400, fill: '#555' });
+  }
 }
 
 // ------------------------------------------------------------ 2: RMSSD on both trains, one successive difference at a time
@@ -849,11 +1115,13 @@ function spectrum(g, t) {
 STEPS = [
   { title: 'Can two hearts beat at the same rate but with a different rhythm?', draw: trains },
   { title: 'How is the variability measured?', T: 2.4, draw: rmssdStep },
+  { title: 'Is a low or a high HRV better?', draw: hrvAsk, live: 'hrv' },
   { title: 'Why does the heart rate rise and fall with each breath?', T: 2.6, draw: rsa, ctl: ['c-br'] },
   { title: 'Which rhythms show up in the spectrum of the intervals?', T: 2, draw: spectrum, ctl: ['c-br'] },
 ];
-withSound(STEPS);
-start();
+const LIVE_Q = { hrv: { kind: 'choice', ask: 'Two hearts both average 60 beats per minute at rest. One has a low HRV (steady beats), the other a high HRV (variable beats). Which is the better sign?',
+  opts: ['low HRV (the steady heart)', 'high HRV (the variable heart)', 'no difference'], right: 1 } };
+if (!liveSetup(LIVE_Q)) { withSound(STEPS); start(); }
 
 })();
 </script>

@@ -850,11 +850,11 @@ function ask(g, y, lines, opts = [], o = {}) {
   let yy = y + 52;
   lines.forEach(s => { el(k, 'text', { x, y: yy, 'font-size': o.size || 30, 'font-weight': 700, fill: INK }, s); yy += 42; });
   yy += 8;
-  const top = c ? Math.max(1, ...c) : 1;
+  const top = c ? Math.max(1, ...c) : 1, BX = Math.max(560, x + 60 + Math.max(0, ...opts.map(t => t.length)) * 14), BW = Math.min(420, 1060 - BX);   // bars start past the longest option
   opts.forEach((s, i) => { const ok = c && LIVEQ[L].right === i;
     el(k, 'text', { x: x + 24, y: yy, 'font-size': 27, fill: ok ? LIVE_OK : '#333', 'font-weight': ok ? 700 : 400 }, `(${'abcdefg'[i]})  ${s}`);
-    if (c) { el(k, 'rect', { x: 560, y: yy - 24, width: Math.max(3, 420 * c[i] / top), height: 30, rx: 4, fill: ok ? LIVE_OK : LIVE_BLUE, opacity: 0.8 });
-      el(k, 'text', { x: 560 + Math.max(3, 420 * c[i] / top) + 12, y: yy, 'font-size': 24, 'font-weight': 700, fill: '#333', style: MONO }, c[i]); }
+    if (c) { el(k, 'rect', { x: BX, y: yy - 24, width: Math.max(3, BW * c[i] / top), height: 30, rx: 4, fill: ok ? LIVE_OK : LIVE_BLUE, opacity: 0.8 });
+      el(k, 'text', { x: BX + Math.max(3, BW * c[i] / top) + 12, y: yy, 'font-size': 24, 'font-weight': 700, fill: '#333', style: MONO }, c[i]); }
     yy += 40; });
   if (L) liveTag(g, L, 1110, y - 30);
   return yy;
