@@ -954,7 +954,7 @@ function failAsk(g) {
 
 STEPS = [
   { title: 'Apple Watch', draw: watchFace },
-  { title: 'Back of an Apple Watch: green, red and infrared LEDs', draw: watchBackPhoto },
+  { title: 'Back of an Apple Watch: green, red and infrared LEDs', draw: g => watchBackPhoto(g) },
   { title: 'Which LED color for which job?', draw: ledAsk },
   looping({ title: 'When is each LED color useful?', draw: g => colors(g, 1) }),
   looping({ title: 'When is each LED color useful?', draw: g => colors(g, 2) }),
