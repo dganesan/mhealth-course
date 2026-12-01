@@ -41,7 +41,7 @@
     <button id="prev" title="Previous step (←)">⏮ step</button>
     <button id="next" title="Next step (→)">step ⏭</button>
     <button id="play" class="primary" title="Play again (space)">▶ Play</button>
-    <span class="ctl" id="c-br"><span class="lbl">breathing rate</span><input type="range" id="s-br" min="8" max="24" step="1"><b id="v-br"></b></span>
+
     <span class="step" id="stepno"></span>
   </div>
 </div>
@@ -975,10 +975,9 @@ function livePhone(id) {
 }
 
 // ------------------------------------------------------------ chapter 10, heart-rate variability: the chapter's two beat trains with the same mean heart
-// rate (listen to them as clicks), RMSSD worked out on them (with SDNN and pNN50), respiratory sinus arrhythmia (a synthetic heart sped up on each
-// inhale, breathing rate on the dial), and the spectrum of the inter-beat intervals with its VLF, LF and HF bands (the chapter's model: a 0.1 Hz
-// baroreflex rhythm, a breathing rhythm and a little noise), where the HF peak gives the breathing rate.
-dial('br', 15, v => `${v} breaths/min`);
+// rate (listen to them as clicks), RMSSD worked out on them (with SDNN and pNN50), the class question on whether a low or a high HRV is better, and why
+// athletes track HRV (the chapter's "What HRV is used for", with the numbers of Altini and Plews 2021). Breathing and the spectrum of the intervals
+// are on the breathing-rate page (beyond-heart-rate).
 const STEADY = [1000, 1008, 996, 1004, 998, 1006, 995, 1003], VAR = [960, 1050, 970, 1030, 955, 1045, 965, 1025];
 const ROWS = [['steady', STEADY, DEEP], ['variable', VAR, PUR]];
 const beatTimes = ibi => [0.3].concat(ibi.map((_, i) => 0.3 + ibi.slice(0, i + 1).reduce((a, b) => a + b, 0) / 1000));
@@ -1044,80 +1043,35 @@ function rmssdStep(g, t) {
   bottom(k, 'RMSSD measures how much the interval jumps from one beat to the next.', 722);
 }
 
-// ------------------------------------------------------------ 3: respiratory sinus arrhythmia: the heart speeds up on each inhale
-const RSA_HR = 66, RSA_SWING = 6, RDUR = 20;
-function rsaBeats(br) {   // beat times from a heart rate that rises on inhale (lung volume rising) and falls on exhale
-  const fb = br / 60, out = []; let s = 0.2, ph = 0;
-  while (s < RDUR) { out.push(s); const hr = RSA_HR + RSA_SWING * Math.sin(2 * Math.PI * fb * s); s += 60 / hr; }
-  return out;
-}
-function rsa(g, t) {
-  const br = val('br'), fb = br / 60, bt = rsaBeats(br), upto = clamp01(t / 2.6) * RDUR, n = 800, ts = [...Array(n + 1)].map((_, i) => i / n * RDUR), ti = i => ts[i];
-  const lung = s => -Math.cos(2 * Math.PI * fb * s);   // rising while the heart speeds up
-  const a = frame(g, { x: 170, y: 90, w: 1360, h: 110, x0: 0, x1: RDUR, y0: -1.2, y1: 1.2, noyl: true });
-  el(g, 'text', { x: 170, y: 80, 'font-size': 23, 'font-weight': 700, fill: GRN }, 'breathing (lung volume)');
-  trace(g, ti, ts.map(lung), a.sx, a.sy, GRN, { b: upto, w: 3.5 });
-  // label one inhale and one exhale
-  const c0 = 1 / fb;
-  if (upto > c0 * 1.5) { label(g, a.sx(c0 * 1.25), a.sy(1.12), 'inhale', Object.assign({ 'font-size': 20, 'font-weight': 700, fill: GRN }, halo));
-    label(g, a.sx(c0 * 1.75), a.sy(-1.12) + 16, 'exhale', Object.assign({ 'font-size': 20, 'font-weight': 700, fill: GRN }, halo)); }
-  // the pulse train
-  const b = frame(g, { x: 170, y: 260, w: 1360, h: 120, x0: 0, x1: RDUR, y0: -0.2, y1: 1.15, noyl: true });
-  el(g, 'text', { x: 170, y: 250, 'font-size': 23, 'font-weight': 700, fill: RED }, 'PPG pulses');
-  const ph = s => { let i = 0; while (i < bt.length - 1 && bt[i + 1] <= s) i++; return s < bt[0] ? 0.99 : (s - bt[i]) / ((bt[i + 1] || bt[i] + 0.9) - bt[i]); };
-  trace(g, ti, ts.map(s => pulse01(ph(s) - 0.15 + 1)), b.sx, b.sy, RED, { b: upto, w: 2.5 });
-  // the intervals: the tachogram
-  const ib = bt.slice(1).map((s, i) => ({ t: (s + bt[i]) / 2, v: (s - bt[i]) * 1000 }));
-  const c = frame(g, { x: 170, y: 450, w: 1360, h: 150, x0: 0, x1: RDUR, y0: 760, y1: 1080, yt: [800, 900, 1000], xt: [0, 5, 10, 15, 20], xf: v => v + ' s', yl: 'interval (ms)', ylx: 90 });
-  el(g, 'text', { x: 170, y: 436, 'font-size': 23, 'font-weight': 700, fill: PUR }, 'interval between beats');
-  const sh = ib.filter(p => p.t <= upto);
-  if (sh.length > 1) el(g, 'path', { d: sh.map((p, i) => (i ? 'L' : 'M') + c.sx(p.t).toFixed(1) + ',' + c.sy(p.v).toFixed(1)).join(''), fill: 'none', stroke: PUR, 'stroke-width': 2.5 });
-  sh.forEach(p => el(g, 'circle', { cx: c.sx(p.t), cy: c.sy(p.v), r: 5.5, fill: PUR }));
-  const k = el(g, 'g', { opacity: t >= 2.6 ? 1 : 0 });
-  bottom(k, 'The intervals shorten on each inhale and lengthen on each exhale (respiratory sinus arrhythmia).', 712, { 'font-size': 25 });
-}
-
-// ------------------------------------------------------------ 4: the spectrum of the intervals (the chapter's tachogram model), five minutes
-function tachogram(br) {
-  const r = rng(3), gs = () => { let s = 0; for (let i = 0; i < 6; i++) s += r(); return (s - 3) * 1.41; }, hf = br / 60, bt = [0], rr = [];
-  while (bt[bt.length - 1] < 300) { const c = bt[bt.length - 1], v = 1000 + 45 * Math.sin(2 * Math.PI * 0.1 * c) + 25 * Math.sin(2 * Math.PI * hf * c) + 6 * gs(); rr.push(v); bt.push(c + v / 1000); }
-  const fs = 4, ug = []; for (let s = bt[1]; s < bt[bt.length - 1]; s += 1 / fs) ug.push(s);
-  let j = 1; const ri = ug.map(s => { while (j < bt.length - 2 && bt[j + 1] < s) j++; const u = (s - bt[j]) / (bt[j + 1] - bt[j]); return rr[j - 1] + (rr[j] - rr[j - 1]) * u; });
-  const m = mean(ri), x = ri.map((v, i) => (v - m) * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (ri.length - 1))));
-  const F = window.Butter.rfftMag(x, fs), P = Array.from(F.mag).map(v => v * v);
-  return { bt, rr, f: Array.from(F.f), P };
-}
-let TC = null; const getTC = () => { const b = val('br'); if (!TC || TC.b !== b) TC = Object.assign(tachogram(b), { b }); return TC; };
-function spectrum(g, t) {
-  const T = getTC(), u = i => clamp01((t - 0.7 * i) / 0.6);
-  const a = frame(g, { x: 150, y: 100, w: 560, h: 420, x0: 0, x1: 100, y0: 900, y1: 1100, yt: [900, 950, 1000, 1050, 1100], xt: [0, 25, 50, 75, 100], xf: v => v + ' s', yl: 'interval (ms)', ylx: 80 });
-  el(g, 'text', { x: 150, y: 86, 'font-size': 23, 'font-weight': 700, fill: PUR }, 'intervals over time (tachogram)');
-  const sh = T.rr.map((v, i) => ({ t: T.bt[i + 1], v })).filter(p => p.t <= 100);
-  el(g, 'path', { d: sh.map((p, i) => (i ? 'L' : 'M') + a.sx(p.t).toFixed(1) + ',' + a.sy(p.v).toFixed(1)).join(''), fill: 'none', stroke: PUR, 'stroke-width': 2.5 });
-  const top = Math.max(...T.P.filter((_, i) => T.f[i] > 0.03 && T.f[i] < 0.5)) * 1.15;
-  const k = el(g, 'g', { opacity: u(1) });
-  const s = frame(k, { x: 880, y: 100, w: 650, h: 420, x0: 0, x1: 0.5, y0: 0, y1: top, noyl: true, xt: [0, 0.1, 0.2, 0.3, 0.4, 0.5], xl: 'frequency (Hz)' });
-  [[0, 0.04, '#9a9a9a', 'VLF'], [0.04, 0.15, ORG, 'LF'], [0.15, 0.4, GRN, 'HF']].forEach(([lo, hi, c, n]) => {
-    el(k, 'rect', { x: s.sx(lo), y: 100, width: s.sx(hi) - s.sx(lo), height: 420, fill: c, opacity: 0.13 });
-    label(k, (s.sx(lo) + s.sx(hi)) / 2, 130, n, { 'font-size': 23, 'font-weight': 700, fill: c }); });
-  el(k, 'text', { x: 880, y: 86, 'font-size': 23, 'font-weight': 700, fill: '#333' }, 'power spectrum of the intervals');
-  let d = ''; T.f.forEach((f, i) => { if (f <= 0.5) d += (d ? 'L' : 'M') + s.sx(f).toFixed(1) + ',' + s.sy(Math.min(T.P[i], top)).toFixed(1); });
-  el(k, 'path', { d, fill: 'none', stroke: '#222', 'stroke-width': 3 });
-  // the breathing peak, searched from 0.12 to 0.4 Hz (7 to 24 breaths a minute)
-  let bi = -1; T.f.forEach((f, i) => { if (f >= 0.12 && f <= 0.4 && (bi < 0 || T.P[i] > T.P[bi])) bi = i; });
-  const q = el(g, 'g', { opacity: u(2) });
-  label(q, s.sx(0.1), s.sy(Math.min(top, T.P[T.f.findIndex(f => f >= 0.1)])) - 16, 'baroreflex', Object.assign({ 'font-size': 20, 'font-weight': 700, fill: '#b5650f' }, halo));
-  el(q, 'circle', { cx: s.sx(T.f[bi]), cy: s.sy(Math.min(top, T.P[bi])), r: 9, fill: GRN, stroke: '#fff', 'stroke-width': 2 });
-  label(q, s.sx(T.f[bi]), s.sy(Math.min(top, T.P[bi])) - 18, `breathing: ${T.f[bi].toFixed(2)} Hz`, Object.assign({ 'font-size': 20, 'font-weight': 700, fill: GRN }, halo));
-  bottom(q, `The HF peak at ${T.f[bi].toFixed(2)} Hz gives a breathing rate of ${Math.round(T.f[bi] * 60)} breaths per minute.`, 690);
+// ------------------------------------------------------------ 4: why athletes watch HRV: the average change in morning heart rate and RMSSD after a rest day,
+// after hard training, after heavy alcohol intake and while sick, from Altini and Plews (2021), 28,175 people and 9 million measurements (Section 3.2)
+const STUDY = [['after a rest day', -0.6, 1.6], ['after hard training', 1, -4.8], ['after heavy alcohol', 6, -12], ['while sick', 6, -10]];
+function athletes(g, t) {
+  const X = 230, W = 1300, Y = 130, HH = 440, y0 = -14, y1 = 8, sy = v => Y + (y1 - v) / (y1 - y0) * HH, cw = W / STUDY.length;
+  [-12, -8, -4, 0, 4, 8].forEach(v => { el(g, 'line', { x1: X, x2: X + W, y1: sy(v), y2: sy(v), stroke: v ? '#ececec' : '#9a9a9a', 'stroke-width': 1.5 });
+    el(g, 'text', { x: X - 12, y: sy(v) + 7, 'text-anchor': 'end', 'font-size': 19, style: MONO, fill: '#666' }, (v > 0 ? '+' : '') + v + '%'); });
+  const ym = Y + HH / 2;
+  el(g, 'text', { x: X - 95, y: ym, 'text-anchor': 'middle', 'font-size': 21, fill: '#444', transform: `rotate(-90 ${X - 95} ${ym})` }, 'average change');
+  STUDY.forEach(([name, hr, rm], i) => {
+    const u = clamp01((t - (i < 2 ? 0.3 * i : 1.6 + 0.3 * (i - 2))) / 0.4); if (u <= 0) return;
+    const k = el(g, 'g', { opacity: u }), cx = X + cw * (i + 0.5);
+    [[hr, RED, -1], [rm, PUR, 1]].forEach(([v, col, sd]) => { const x = cx + sd * 50 - 40;
+      el(k, 'rect', { x, y: Math.min(sy(v), sy(0)), width: 80, height: Math.abs(sy(v) - sy(0)), fill: col, opacity: 0.85 });
+      label(k, x + 40, v >= 0 ? sy(v) - 10 : sy(v) + 28, (v > 0 ? '+' : '') + v + '%', { 'font-size': 21, 'font-weight': 700, style: MONO, fill: col }); });
+    label(k, cx, Y + HH + 36, name, { 'font-size': 22, 'font-weight': 700, fill: '#333' });
+  });
+  legend(g, X + 600, Y + 6, [[RED, 'resting heart rate'], [PUR, 'RMSSD (HRV)']], { fs: 20 });
+  el(g, 'text', { x: X, y: Y - 20, 'font-size': 19, fill: '#666' }, 'Altini and Plews (2021): 28,175 people, 9 million measurements');
+  if (t >= 0.7 && t < 1.6) bottom(g, 'After hard training, RMSSD falls almost five times as much as heart rate rises.', 690);
+  if (t >= 2.4) { bottom(g, 'HRV responds more than heart rate, but it falls for training, alcohol and illness alike.', 680, { 'font-size': 25 });
+    bottom(g, 'A low value says the body is under some stress, not which one.', 714, { 'font-size': 22, 'font-weight': 400, fill: '#555' }); }
 }
 
 STEPS = [
   { title: 'Can two hearts beat at the same rate but with a different rhythm?', draw: trains },
   { title: 'How is the variability measured?', T: 2.4, draw: rmssdStep },
   { title: 'Is a low or a high HRV better?', draw: hrvAsk, live: 'hrv' },
-  { title: 'Why does the heart rate rise and fall with each breath?', T: 2.6, draw: rsa, ctl: ['c-br'] },
-  { title: 'Which rhythms show up in the spectrum of the intervals?', T: 2, draw: spectrum, ctl: ['c-br'] },
+  { title: 'Why do athletes track HRV rather than heart rate?', T: 2.4, draw: athletes },
 ];
 const LIVE_Q = { hrv: { kind: 'choice', ask: 'Two hearts both average 60 beats per minute at rest. One has a low HRV (steady beats), the other a high HRV (variable beats). Which is the better sign?',
   opts: ['low HRV (the steady heart)', 'high HRV (the variable heart)', 'no difference'], right: 1 } };
